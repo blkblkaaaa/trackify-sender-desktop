@@ -1,0 +1,35 @@
+{
+  "name": "trackify-sender",
+  "productName": "Trackify Sender",
+  "version": "1.0.0",
+  "description": "Send email campaigns from your own computer through your own SMTP, with Trackify open & click tracking.",
+  "main": "src/main.js",
+  "author": "TRACKIFY EMAIL LTD <contact@trackify.email>",
+  "homepage": "https://trackify.email",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.16"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "email.trackify.sender",
+    "productName": "Trackify Sender",
+    "copyright": "© TRACKIFY EMAIL LTD",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["src/**/*", "package.json"],
+    "asar": true,
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png", "artifactName": "Trackify-Sender-Setup.${ext}" },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "Trackify Sender" },
+    "mac": { "target": [{ "target": "dmg", "arch": ["universal"] }], "icon": "build/icon.png", "category": "public.app-category.business", "artifactName": "Trackify-Sender.${ext}", "hardenedRuntime": true },
+    "dmg": { "title": "Trackify Sender" }
+  }
+}

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trackify Sender</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<aside class="side">
+  <div class="brand"><span class="logo"></span><b>Trackify</b><span class="accent">Sender</span></div>
+  <nav>
+    <button data-view="campaign" class="nav active">Campaign</button>
+    <button data-view="new" class="nav">New campaign</button>
+    <button data-view="mailboxes" class="nav">Mailboxes</button>
+    <button data-view="log" class="nav">Live log</button>
+  </nav>
+  <div class="account" id="account"></div>
+</aside>
+<main id="main">
+  <!-- Connect -->
+  <section id="view-connect" class="view">
+    <div class="center card hero">
+      <span class="logo big"></span>
+      <h1>Connect to Trackify</h1>
+      <p class="muted">Send campaigns from your own computer through your own mailboxes. Opens and clicks appear on your Trackify dashboard.</p>
+      <button id="connect" class="btn primary lg">Connect to Trackify</button>
+      <div id="code-box" class="code-box hidden">
+        <p class="muted">Your browser opened trackify.email. Check this code and click <b>Approve</b>:</p>
+        <div id="code" class="code"></div>
+        <p class="muted small"><span class="spinner"></span> Waiting for approval…</p>
+      </div>
+      <p class="muted small">Trackify Sender Desktop is included in Pro, Growth and Enterprise.</p>
+    </div>
+  </section>
+
+  <!-- Campaign status -->
+  <section id="view-campaign" class="view hidden">
+    <header class="head"><div><h1>Campaign</h1><p class="muted">Your current campaign and its progress.</p></div>
+      <div class="row"><button class="btn ghost" id="open-dash">Open dashboard ↗</button></div></header>
+    <div id="campaign-empty" class="card center hidden">
+      <h2>No campaign yet</h2><p class="muted">Add a mailbox, then create your first campaign.</p>
+      <button class="btn primary" data-goto="new">New campaign</button>
+    </div>
+    <div id="campaign-card" class="hidden">
+      <div class="card">
+        <div class="row between"><div><h2 id="c-name"></h2><p class="muted" id="c-subject"></p></div><span id="c-status" class="pill"></span></div>
+        <div class="progress"><div id="c-bar"></div></div>
+        <div class="stats">
+          <div><span>Sent</span><b id="s-sent">0</b></div><div><span>Waiting</span><b id="s-queued">0</b></div>
+          <div><span>Bounced</span><b id="s-bounced">0</b></div><div><span>Failed</span><b id="s-failed">0</b></div><div><span>Skipped</span><b id="s-skipped">0</b></div>
+        </div>
+        <div class="row gap">
+          <button class="btn primary" id="c-start">Start sending</button>
+          <button class="btn ghost hidden" id="c-pause">Pause</button>
+          <button class="btn ghost" id="c-export">Export results (CSV)</button>
+          <button class="btn danger" id="c-discard">Discard</button>
+        </div>
+        <p class="muted small">Opens and clicks for this campaign appear on your Trackify dashboard. Keep this app open while sending — closing it pauses the campaign.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- New campaign -->
+  <section id="view-new" class="view hidden">
+    <header class="head"><div><h1>New campaign</h1><p class="muted">Write once, personalise for everyone.</p></div></header>
+    <div class="grid2">
+      <div class="card">
+        <label>Campaign name<input id="n-name" placeholder="December outreach"></label>
+        <label>Subject<input id="n-subject" placeholder="Quick question, {{first_name}}"></label>
+        <label>Email (HTML) <span class="muted small">— use {{first_name}}, {{name}}, {{email}}, any CSV column, and {{unsubscribe}}</span>
+          <textarea id="n-html" rows="12"><p>Hi {{first_name}},</p>
+<p>…</p>
+<p>Best,<br>Your name</p>
+<p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p></textarea></label>
+        <label>Your postal address (added to the footer)<input id="n-address" placeholder="Company name, street, city, country"></label>
+      </div>
+      <div class="card">
+        <label>Preview</label>
+        <iframe id="n-preview" sandbox="" title="Preview"></iframe>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <label>Contacts <span class="muted small">— paste emails or CSV (first row = column names, needs an "email" column)</span>
+          <textarea id="n-contacts" rows="8" placeholder="email,name,company&#10;anna@acme.com,Anna Smith,Acme"></textarea></label>
+        <div class="row gap"><label class="file btn ghost">Import CSV file<input type="file" id="n-file" accept=".csv,.txt" hidden></label><span id="n-count" class="muted small"></span></div>
+      </div>
+      <div class="card">
+        <label>Send from</label>
+        <div id="n-boxes" class="checks"></div>
+        <div class="row gap">
+          <label>Wait between emails (seconds)<div class="row gap"><input id="n-min" type="number" min="2" value="20"><span class="muted">to</span><input id="n-max" type="number" min="2" value="60"></div></label>
+        </div>
+        <label class="check"><input type="checkbox" id="n-consent"> These people agreed to hear from me or have a clear business reason to receive this email, and I'll honour every unsubscribe.</label>
+        <button class="btn primary lg" id="n-create">Create campaign</button>
+        <p id="n-error" class="error"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Mailboxes -->
+  <section id="view-mailboxes" class="view hidden">
+    <header class="head"><div><h1>Mailboxes</h1><p class="muted">Your own SMTP accounts. Passwords are encrypted with your computer's keychain and never leave this computer.</p></div></header>
+    <div class="grid2">
+      <div class="card"><div id="box-list" class="list"></div></div>
+      <form class="card" id="box-form">
+        <h2>Add a mailbox</h2>
+        <div class="presets"><button type="button" data-preset="gmail" class="chip">Gmail / Workspace</button><button type="button" data-preset="outlook" class="chip">Outlook / 365</button><button type="button" data-preset="hostinger" class="chip">Hostinger</button><button type="button" data-preset="brevo" class="chip">Brevo</button><button type="button" data-preset="ses" class="chip">Amazon SES</button></div>
+        <input type="hidden" id="b-id">
+        <div class="grid2 tight"><label>Name<input id="b-label" placeholder="Sales mailbox"></label><label>From email<input id="b-from" placeholder="you@yourdomain.com"></label></div>
+        <label>From name<input id="b-fromname" placeholder="Anna from Acme"></label>
+        <div class="grid3"><label>SMTP host<input id="b-host" placeholder="smtp.gmail.com"></label><label>Port<input id="b-port" type="number" value="587"></label><label class="check mt"><input type="checkbox" id="b-secure"> SSL (465)</label></div>
+        <div class="grid2 tight"><label>Username<input id="b-user"></label><label>Password / app password<input id="b-pass" type="password" placeholder="••••••••"></label></div>
+        <div class="grid2 tight"><label>Max per hour<input id="b-hour" type="number" value="50"></label><label>Max per day<input id="b-day" type="number" value="500"></label></div>
+        <p class="muted small">Stay under your provider's limits (e.g. Google Workspace ~2,000/day). New domains should start low and grow slowly.</p>
+        <button class="btn primary" type="submit" id="b-save">Test &amp; save</button>
+        <p id="b-error" class="error"></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- Log -->
+  <section id="view-log" class="view hidden">
+    <header class="head"><div><h1>Live log</h1><p class="muted">Every send attempt, as it happens.</p></div></header>
+    <div class="card"><table class="log"><thead><tr><th>Time</th><th>Result</th><th>Recipient</th><th>Mailbox</th><th>Details</th></tr></thead><tbody id="log-body"></tbody></table></div>
+  </section>
+</main>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>
