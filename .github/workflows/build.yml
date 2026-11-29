@@ -58,6 +58,8 @@ jobs:
           path: |
             dist/*.exe
             dist/*.dmg
+            dist/*.blockmap
+            dist/latest*.yml
 
   release:
     needs: build
@@ -69,6 +71,9 @@ jobs:
           path: out
       - uses: softprops/action-gh-release@v2
         with:
+          # latest.yml + .blockmap let installed apps update themselves (electron-updater)
           files: |
             out/**/*.exe
             out/**/*.dmg
+            out/**/*.blockmap
+            out/**/latest*.yml

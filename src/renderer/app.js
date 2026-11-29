@@ -1,4 +1,4 @@
-// Trackify Sender Desktop v1.1 — window logic. Talks to the app only through window.trackify.
+// Trackify Sender Desktop v1.2 — window logic. Talks to the app only through window.trackify.
 const $ = (id) => document.getElementById(id);
 const call = (name, arg) => window.trackify.call(name, arg);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -8,7 +8,7 @@ const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '—');
 const ago = (d) => { const s = Math.round((Date.now() - new Date(d)) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
 const S = { activated: false, me: null, mailboxes: [], lists: [], templates: [], view: 'dashboard' };
 const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 4500); };
-const modal = (title, html) => { $('modal-title').textContent = title; $('modal-body').innerHTML = html; $('modal').classList.remove('hidden'); };
+const modal = (title, html, wide = false) => { $('modal-title').textContent = title; $('modal-body').innerHTML = html; $('modal').querySelector('.modal-card').classList.toggle('wide', wide); $('modal').classList.remove('hidden'); };
 $('modal-close').onclick = () => $('modal').classList.add('hidden');
 
 // ------------------------------------------------------------------ navigation
@@ -19,13 +19,13 @@ function show(view) {
   document.querySelectorAll('.nav').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $('side').querySelector('nav').style.visibility = S.activated ? 'visible' : 'hidden';
   if (!S.activated) return;
-  ({ dashboard: loadDashboard, campaigns: loadCampaigns, new: openWizard, lists: loadLists, templates: loadTemplates, mailboxes: loadBoxes, log: loadLog }[view] || (() => {}))();
+  ({ dashboard: loadDashboard, campaigns: loadCampaigns, new: openWizard, lists: loadLists, templates: loadTemplates, mailboxes: loadBoxes, log: loadLog, plan: loadPlan }[view] || (() => {}))();
 }
 document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
 document.addEventListener('click', (e) => { const g = e.target.closest('[data-goto]'); if (g) { e.preventDefault(); show(g.dataset.goto); } });
 function renderAccount() {
   $('account').innerHTML = S.activated
-    ? `<span>Activated for</span><b>${esc(S.me?.email || '')}</b><span>${esc((S.me?.plan || '').toUpperCase())} plan</span><br><button id="logout">Sign out of this computer</button>`
+    ? `<span>Activated for</span><b>${esc(S.me?.email || '')}</b><span>${esc((S.me?.plan || '').toUpperCase())} plan</span>${S.me?.limits?.gold ? ' <span class="gold-badge">★ GOLD</span>' : ''}<br><button id="logout">Sign out of this computer</button>`
     : '<span>Not activated</span>';
   const lo = $('logout'); if (lo) lo.onclick = async () => { if (confirm('Sign out? You will need your activation key again.')) { await call('auth:logout'); S.activated = false; renderAccount(); show('dashboard'); } };
 }
@@ -51,7 +51,8 @@ async function loadDashboard() {
   const sentToday = d.mailboxes.reduce((t, m) => t + m.sentToday, 0);
   $('kpis').innerHTML = [
     ['Emails sent', fmt(tot.sent), `${fmt(sentToday)} today`], ['People opened', fmt(tot.opens), `${pct(tot.opens, people)} open rate`], ['People clicked', fmt(tot.clicks), `${pct(tot.clicks, people)} click rate`],
-    ['Bounced', fmt(tot.bounced), `${pct(tot.bounced, people)} of contacts`], ['Running campaigns', fmt(d.campaigns.filter((c) => ['running', 'scheduled'].includes(c.status)).length), `${d.campaigns.length} total`],
+    ['Bounced', fmt(tot.bounced), `${pct(tot.bounced, people)} of contacts`],
+    d.limits ? (d.limits.gold ? ['Daily limit', '∞', 'Unlock Everything ★'] : ['Plan limit today', `${fmt(d.limits.used_today)}`, `of ${fmt(d.limits.daily)} new recipients`]) : ['Running campaigns', fmt(d.campaigns.filter((c) => ['running', 'scheduled'].includes(c.status)).length), `${d.campaigns.length} total`],
   ].map(([l, v, s]) => `<div class="kpi"><span>${l}</span><b>${v}</b><small>${s}</small></div>`).join('');
   // chart: opens per day (14 days), all campaigns
   const days = [...Array(14)].map((_, i) => new Date(Date.now() - (13 - i) * 864e5).toISOString().slice(0, 10));
@@ -65,7 +66,7 @@ async function loadDashboard() {
   $('ab-card').classList.toggle('hidden', !ab.length);
   $('ab').innerHTML = ab.map(([id, r]) => { const c = d.campaigns.find((x) => x.id === id); const ra = r.a.sent ? r.a.opened / r.a.sent : 0; const rb = r.b.sent ? r.b.opened / r.b.sent : 0; const w = ra === rb ? '' : ra > rb ? 'A' : 'B';
     return `<p><b>${esc(c?.name || '')}</b></p><table class="t"><tr><th></th><th>Subject</th><th>Sent</th><th>Open rate</th></tr><tr><td>A ${w === 'A' ? '🏆' : ''}</td><td>${esc(r.a.subject)}</td><td>${r.a.sent}</td><td>${pct(r.a.opened, r.a.sent)}</td></tr><tr><td>B ${w === 'B' ? '🏆' : ''}</td><td>${esc(r.b.subject)}</td><td>${r.b.sent}</td><td>${pct(r.b.opened, r.b.sent)}</td></tr></table>`; }).join('');
-  $('box-usage').innerHTML = d.mailboxes.length ? d.mailboxes.map((m) => `<div class="row between" style="margin-bottom:8px"><span>${esc(m.label)} <span class="muted small">${esc(m.fromEmail)}</span></span><span class="muted small">${m.sentToday} / ${m.perDay} today · ${m.sentHour} / ${m.perHour} this hour</span></div><div class="progress" style="margin:0 0 10px"><div style="width:${Math.min(100, (m.sentToday / m.perDay) * 100)}%"></div></div>`).join('') : '<p class="muted">No mailboxes yet. <a href="#" data-goto="mailboxes">Add one</a>.</p>';
+  $('box-usage').innerHTML = d.mailboxes.length ? d.mailboxes.map((m) => `<div class="row between" style="margin-bottom:8px"><span>${esc(m.label)} <span class="muted small">${esc(m.fromEmail)}</span></span><span class="muted small">${m.sentToday} / ${m.dayCap} today${m.warmup.on ? ` (warm-up day ${m.warmDay})` : ''} · ${m.sentHour} / ${m.perHour} this hour${m.open ? '' : ' · outside sending hours'}</span></div><div class="progress" style="margin:0 0 10px"><div style="width:${Math.min(100, (m.sentToday / Math.max(1, m.dayCap)) * 100)}%"></div></div>`).join('') : '<p class="muted">No mailboxes yet. <a href="#" data-goto="mailboxes">Add one</a>.</p>';
 }
 $('dash-refresh').onclick = loadDashboard;
 
@@ -120,7 +121,9 @@ async function openWizard() {
     $('w-days').innerHTML = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d, i) => `<label><input type="checkbox" value="${i + 1}" ${i < 5 ? 'checked' : ''}><span>${d}</span></label>`).join('');
   }
   $('w-list').innerHTML = S.lists.length ? S.lists.map((l) => `<option value="${l.id}">${esc(l.name)} — ${fmt(l.count)} contacts</option>`).join('') : '<option value="">No lists yet — create one in Contact lists</option>';
-  $('w-boxes').innerHTML = S.mailboxes.length ? S.mailboxes.map((m) => `<label class="check"><input type="checkbox" value="${m.id}" checked> ${esc(m.label)} <span class="muted small">&nbsp;${esc(m.fromEmail)} · ${m.perHour}/h · ${m.perDay}/day</span></label>`).join('') : '<p class="muted">Add a mailbox first (Mailboxes).</p>';
+  const cap = boxCap();
+  $('w-boxcap').textContent = Number.isFinite(cap) && S.mailboxes.length > cap ? `Your plan sends from ${cap} mailbox${cap === 1 ? '' : 'es'} (the first in your list). Unlock Everything removes this limit.` : '';
+  $('w-boxes').innerHTML = S.mailboxes.length ? S.mailboxes.map((m, i) => { const locked = i >= cap; return `<label class="check ${locked ? 'locked' : ''}"><input type="checkbox" value="${m.id}" ${locked ? 'disabled' : 'checked'}> ${esc(m.label)} <span class="muted small">&nbsp;${esc(m.fromEmail)} · ${m.perHour}/h · ${m.dayCap}/day${m.warmup.on ? ' · warm-up' : ''}${m.hours.on ? ` · ${m.hours.from}:00–${m.hours.to}:00` : ''}${m.weight > 1 ? ` · weight ${m.weight}` : ''}${locked ? ' · 🔒 plan limit' : ''}</span></label>`; }).join('') : '<p class="muted">Add a mailbox first (Mailboxes).</p>';
   wizGo(W.step);
 }
 $('w-addstep').onclick = () => { if (W.editors.length >= 8) return toast('Up to 8 steps'); const tpl = window.TRACKIFY_TEMPLATES.find((t) => t.id === 'follow-up'); stepCard(W.editors.length, { html: tpl.html, delayDays: 3, condition: 'not_opened' }); $('w-steps').appendChild(W.editors[W.editors.length - 1].div); };
@@ -165,7 +168,8 @@ async function review() {
   $('w-score').innerHTML = `<div class="score"><div class="ring" style="border:4px solid ${color};color:${color}">${score}</div><div><b style="font-size:16px">${score >= 80 ? 'Ready to send' : score >= 60 ? 'Could be better' : 'Fix these first'}</b><div class="muted small">Content & compliance score</div></div></div>`;
   $('w-issues').innerHTML = issues.map(([l, t]) => `<li class="${l}">${l === 'ok' ? '✓' : l === 'warn' ? '⚠' : '✕'} ${esc(t)}</li>`).join('');
   const boxes = [...$('w-boxes').querySelectorAll('input:checked')].length; const days = [...$('w-days').querySelectorAll('input:checked')].map((x) => x.nextElementSibling.textContent).join(', ');
-  $('w-summary').innerHTML = `<p>${list ? `<b>${fmt(list.count)}</b> contacts from <b>${esc(list.name)}</b>` : '<span class="error">No list selected</span>'} · <b>${steps.length}</b> step${steps.length > 1 ? 's' : ''}${steps[0].subjectB ? ' · A/B subject test' : ''}<br>${boxes} mailbox${boxes === 1 ? '' : 'es'} · ${days} ${$('w-from').value}:00–${$('w-to').value}:00 (${esc($('w-tz').value)})<br>${$('w-start').value === 'later' ? `Starts ${esc($('w-startat').value.replace('T', ' '))}` : 'Starts when you launch'}${W.attachments.length ? ` · ${W.attachments.length} attachment(s)` : ''}</p>`;
+  const lim = S.me?.limits; const left = lim && !lim.gold ? Math.max(0, lim.daily - lim.used_today) : null;
+  $('w-summary').innerHTML = `<p>${list ? `<b>${fmt(list.count)}</b> contacts from <b>${esc(list.name)}</b>` : '<span class="error">No list selected</span>'} · <b>${steps.length}</b> step${steps.length > 1 ? 's' : ''}${steps[0].subjectB ? ' · A/B subject test' : ''}<br>${boxes} mailbox${boxes === 1 ? '' : 'es'} · ${esc($('w-rotation').selectedOptions[0]?.text.split(' —')[0] || '')} rotation · ${days} ${$('w-from').value}:00–${$('w-to').value}:00 (${esc($('w-tz').value)})<br>${$('w-start').value === 'later' ? `Starts ${esc($('w-startat').value.replace('T', ' '))}` : 'Starts when you launch'}${W.attachments.length ? ` · ${W.attachments.length} attachment(s)` : ''}${left != null ? `<br>Plan limit: <b>${fmt(left)}</b> new recipients left today — the rest continue automatically on the next days.` : ''}</p>`;
 }
 ['w-address'].forEach((id) => $(id).addEventListener('input', () => W.step === 4 && review()));
 $('w-test').onclick = async () => {
@@ -176,7 +180,7 @@ $('w-create').onclick = async () => {
   $('w-err').textContent = '';
   try {
     const c = await call('campaign:create', { name: $('w-name').value, list_id: $('w-list').value, steps: readSteps(), address: $('w-address').value, consent: $('w-consent').checked,
-      mailbox_ids: [...$('w-boxes').querySelectorAll('input:checked')].map((i) => i.value), delayMin: $('w-min').value, delayMax: $('w-max').value, attachments: W.attachments,
+      mailbox_ids: [...$('w-boxes').querySelectorAll('input:checked')].map((i) => i.value), rotation: $('w-rotation').value, delayMin: $('w-min').value, delayMax: $('w-max').value, attachments: W.attachments,
       schedule: { startAt: $('w-start').value === 'later' && $('w-startat').value ? new Date($('w-startat').value).toISOString() : null, days: [...$('w-days').querySelectorAll('input:checked')].map((x) => Number(x.value)), from: $('w-from').value, to: $('w-to').value, tz: $('w-tz').value } });
     W.started = false; W.step = 1; W.attachments = []; $('w-attlist').textContent = '';
     toast(`Campaign "${c.name}" created — click Launch when ready`); show('campaigns');
@@ -184,20 +188,47 @@ $('w-create').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ templates
+const tplPreview = (html) => `<div class="tpl-prev"><iframe sandbox="" tabindex="-1" srcdoc="${esc(`<!doctype html><html><body style='margin:0;padding:10px;font:14px/1.6 Arial,sans-serif;color:#111;background:#fff'>${String(html).replace(/\{\{\s*first_name\s*\}\}/gi, 'Alex').replace(/\{\{\s*company\s*\}\}/gi, 'Acme').replace(/\{\{\s*unsubscribe\s*\}\}/gi, '#')}</body></html>`)}"></iframe></div>`;
+const allTemplates = () => [...S.templates.map((t) => ({ ...t, tag: 'My templates', saved: true })), ...window.TRACKIFY_TEMPLATES];
 function pickTemplate(onPick) {
-  const all = [...S.templates.map((t) => ({ ...t, tag: 'Saved' })), ...window.TRACKIFY_TEMPLATES];
-  modal('Choose a template', `<div class="tpl-grid">${all.map((t, i) => `<div class="tpl"><iframe sandbox="" srcdoc="${esc(`<div style='font:13px Arial;padding:12px;color:#111'>${t.html}</div>`)}"></iframe><div class="body"><div class="tag">${esc(t.tag)}</div><b>${esc(t.name)}</b><div class="row gap" style="margin-top:8px"><button class="btn primary" data-pick="${i}">Use</button></div></div></div>`).join('')}</div>`);
-  $('modal-body').querySelectorAll('[data-pick]').forEach((b) => b.onclick = () => { onPick(all[Number(b.dataset.pick)]); $('modal').classList.add('hidden'); });
+  const all = allTemplates(); let filter = 'All';
+  const tags = ['All', ...new Set(all.map((t) => t.tag))];
+  modal('Choose a template', `<div class="presets" id="pk-filters">${tags.map((t) => `<button class="chip ${t === 'All' ? 'on' : ''}" data-f="${esc(t)}">${esc(t)}</button>`).join('')}</div><div class="tpl-grid" id="pk-grid"></div>`);
+  const draw = () => {
+    $('pk-grid').innerHTML = all.map((t, i) => (filter === 'All' || t.tag === filter ? `<div class="tpl">${tplPreview(t.html)}<div class="body"><div class="tag">${esc(t.tag)}</div><b>${esc(t.name)}</b><div class="row gap" style="margin-top:8px"><button class="btn primary" data-pick="${i}">Use this</button></div></div></div>` : '')).join('');
+    $('pk-grid').querySelectorAll('[data-pick]').forEach((b) => b.onclick = () => { onPick(all[Number(b.dataset.pick)]); $('modal').classList.add('hidden'); });
+  };
+  $('pk-filters').querySelectorAll('[data-f]').forEach((b) => b.onclick = () => { filter = b.dataset.f; $('pk-filters').querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  draw();
 }
+function editTemplate(t) {
+  // Built-in templates are copied into "My templates"; saved ones are updated in place.
+  modal(t?.saved ? 'Edit template' : t ? `Customise “${t.name}”` : 'New template',
+    `<div class="grid2 tight"><label>Template name<input id="te-name" value="${esc(t?.saved ? t.name : t ? `${t.name} (my version)` : '')}" placeholder="Spring newsletter"></label><label>Subject<input id="te-subject" value="${esc(t?.subject || '')}" placeholder="Leave empty for a reply in the same thread"></label></div>
+     <p class="muted small">Tip: click any button, link or image in the email to change its link, text or colours. Use 👁 Preview to check desktop and mobile.</p>
+     <div id="te-editor"></div><div class="row gap" style="margin-top:12px"><button class="btn primary" id="te-save">Save template</button><span class="muted small">Saved templates appear under “My templates” and in every campaign step.</span></div><p class="error" id="te-err"></p>`, true);
+  const ed = window.createEditor(t?.html || ''); $('te-editor').appendChild(ed.el);
+  $('te-save').onclick = async () => {
+    const html = ed.getHtml();
+    if (!/\{\{\s*unsubscribe/.test(html)) { $('te-err').textContent = 'Keep an {{unsubscribe}} link in the email (required to send it).'; return; }
+    await call('template:save', { id: t?.saved ? t.id : '', name: $('te-name').value || 'My template', subject: $('te-subject').value, html });
+    $('modal').classList.add('hidden'); toast('Template saved'); loadTemplates();
+  };
+}
+let tplFilter = 'All';
 async function loadTemplates() {
   S.templates = await call('template:all');
-  const all = [...S.templates.map((t) => ({ ...t, tag: 'Saved', saved: true })), ...window.TRACKIFY_TEMPLATES];
-  $('tpl-grid').innerHTML = `<div class="tpl"><div class="body"><div class="tag">New</div><b>Save your own template</b><p class="muted small">Write it once, reuse it in any step.</p><label>Name<input id="t-name"></label><label>Subject<input id="t-subject"></label><div id="t-editor"></div><button class="btn primary" id="t-save" style="margin-top:10px">Save template</button></div></div>` +
-    all.map((t, i) => `<div class="tpl"><iframe sandbox="" srcdoc="${esc(`<div style='font:13px Arial;padding:12px;color:#111'>${t.html}</div>`)}"></iframe><div class="body"><div class="tag">${esc(t.tag)}</div><b>${esc(t.name)}</b><p class="muted small">${esc(t.subject || 'Reply in thread')}</p>${t.saved ? `<button class="btn danger" data-tdel="${t.id}">Delete</button>` : ''}</div></div>`).join('');
-  const ed = window.createEditor(''); $('t-editor').appendChild(ed.el);
-  $('t-save').onclick = async () => { await call('template:save', { name: $('t-name').value, subject: $('t-subject').value, html: ed.getHtml() }); toast('Template saved'); loadTemplates(); };
-  $('tpl-grid').querySelectorAll('[data-tdel]').forEach((b) => b.onclick = async () => { await call('template:delete', b.dataset.tdel); loadTemplates(); });
+  const all = allTemplates();
+  const tags = ['All', ...new Set(all.map((t) => t.tag))];
+  if (!tags.includes(tplFilter)) tplFilter = 'All';
+  $('tpl-filters').innerHTML = tags.map((t) => `<button class="chip ${t === tplFilter ? 'on' : ''}" data-f="${esc(t)}">${esc(t)}${t === 'All' ? ` · ${all.length}` : ''}</button>`).join('');
+  $('tpl-filters').querySelectorAll('[data-f]').forEach((b) => b.onclick = () => { tplFilter = b.dataset.f; loadTemplates(); });
+  $('tpl-grid').innerHTML = all.map((t, i) => (tplFilter === 'All' || t.tag === tplFilter ? `<div class="tpl">${tplPreview(t.html)}<div class="body"><div class="row between"><div class="tag">${esc(t.tag)}</div>${t.kind ? `<span class="muted small">${t.kind === 'designed' ? 'Designed' : 'Plain text style'}</span>` : ''}</div><b>${esc(t.name)}</b><p class="muted small">${esc(t.subject || 'Reply in the same thread')}</p>
+    <div class="row gap"><button class="btn ${t.saved ? 'ghost' : 'primary'}" data-tedit="${i}">${t.saved ? 'Edit' : 'Customise'}</button>${t.saved ? `<button class="btn danger" data-tdel="${t.id}">Delete</button>` : ''}</div></div></div>` : '')).join('');
+  $('tpl-grid').querySelectorAll('[data-tedit]').forEach((b) => b.onclick = () => editTemplate(all[Number(b.dataset.tedit)]));
+  $('tpl-grid').querySelectorAll('[data-tdel]').forEach((b) => b.onclick = async () => { if (confirm('Delete this template?')) { await call('template:delete', b.dataset.tdel); loadTemplates(); } });
 }
+$('t-new').onclick = () => editTemplate(null);
 
 // ------------------------------------------------------------------ lists
 function parseContacts(text) {
@@ -230,25 +261,87 @@ async function loadLists() {
 
 // ------------------------------------------------------------------ mailboxes
 const PRESETS = {
-  gmail: { host: 'smtp.gmail.com', port: 465, secure: true, perHour: 20, perDay: 150 }, outlook: { host: 'smtp.office365.com', port: 587, secure: false, perHour: 20, perDay: 150 },
-  hostinger: { host: 'smtp.hostinger.com', port: 465, secure: true, perHour: 20, perDay: 100 }, zoho: { host: 'smtp.zoho.com', port: 465, secure: true, perHour: 20, perDay: 150 },
-  brevo: { host: 'smtp-relay.brevo.com', port: 587, secure: false, perHour: 60, perDay: 300 }, ses: { host: 'email-smtp.us-east-1.amazonaws.com', port: 587, secure: false, perHour: 200, perDay: 2000 },
+  gmail: { host: 'smtp.gmail.com', port: 465, security: 'ssl', perHour: 20, perDay: 150 }, outlook: { host: 'smtp.office365.com', port: 587, security: 'starttls', perHour: 20, perDay: 150 },
+  hostinger: { host: 'smtp.hostinger.com', port: 465, security: 'ssl', perHour: 20, perDay: 100 }, zoho: { host: 'smtp.zoho.com', port: 465, security: 'ssl', perHour: 20, perDay: 150 },
+  brevo: { host: 'smtp-relay.brevo.com', port: 587, security: 'starttls', perHour: 60, perDay: 300 }, ses: { host: 'email-smtp.us-east-1.amazonaws.com', port: 587, security: 'starttls', perHour: 200, perDay: 2000 },
 };
-document.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => { const p = PRESETS[b.dataset.preset]; $('b-host').value = p.host; $('b-port').value = p.port; $('b-secure').checked = p.secure; $('b-hour').value = p.perHour; $('b-day').value = p.perDay; if (!$('b-label').value) $('b-label').value = b.textContent; }));
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+$('b-days').innerHTML = DAYS.map((d, i) => `<label><input type="checkbox" value="${i + 1}" ${i < 5 ? 'checked' : ''}><span>${d}</span></label>`).join('');
+const toggleBoxExtras = () => { $('b-hours').classList.toggle('hidden', !$('b-hours-on').checked); $('b-warm').classList.toggle('hidden', !$('b-warm-on').checked); warmHint(); };
+const warmHint = () => {
+  const st = Number($('b-warm-start').value) || 10; const step = Number($('b-warm-step').value) || 5; const max = Number($('b-day').value) || 200;
+  const days = Math.max(1, Math.ceil((max - st) / step) + 1);
+  $('b-warm-hint').textContent = `Day 1: ${Math.min(st, max)} emails · day 7: ${Math.min(max, st + step * 6)} · reaches ${max}/day after about ${days} day${days === 1 ? '' : 's'}.`;
+};
+['b-hours-on', 'b-warm-on'].forEach((id) => $(id).addEventListener('change', toggleBoxExtras));
+['b-warm-start', 'b-warm-step', 'b-day'].forEach((id) => $(id).addEventListener('input', warmHint));
+$('b-port').addEventListener('change', () => { const p = Number($('b-port').value); if (p === 465 || p === 2465) $('b-security').value = 'ssl'; else if ([587, 25, 2525, 2587].includes(p)) $('b-security').value = 'starttls'; });
+$('b-security').addEventListener('change', () => { $('b-sechint').textContent = $('b-security').value === 'none' ? '⚠ No encryption: your password and emails travel in clear text. Use only for a local or test server.' : 'Any port works. Usually 465 = SSL/TLS, 587 / 25 / 2525 = STARTTLS.'; });
+document.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => { const p = PRESETS[b.dataset.preset]; $('b-host').value = p.host; $('b-port').value = p.port; $('b-security').value = p.security; $('b-hour').value = p.perHour; $('b-day').value = p.perDay; if (!$('b-label').value) $('b-label').value = b.textContent; warmHint(); }));
+const boxCap = () => (S.me?.limits && !S.me.limits.gold ? Math.max(1, S.me.limits.mailboxes || 1) : Infinity);
+const SECNAME = { ssl: 'SSL/TLS', starttls: 'STARTTLS', auto: 'Auto TLS', none: 'no encryption' };
+function resetBoxForm() {
+  $('box-form').reset(); $('b-id').value = ''; $('b-pass').placeholder = '••••••••'; $('b-security').value = 'starttls'; $('box-form').querySelector('h2').textContent = 'Add a mailbox';
+  $('b-days').querySelectorAll('input').forEach((x, i) => { x.checked = i < 5; }); toggleBoxExtras();
+}
 async function loadBoxes() {
   S.mailboxes = await call('mailbox:list');
-  $('box-list').innerHTML = S.mailboxes.length ? S.mailboxes.map((m) => `<div class="item"><div class="grow"><b>${esc(m.label)}</b><span class="muted small">${esc(m.fromEmail)} · ${esc(m.host)}:${m.port} · ${m.sentToday}/${m.perDay} today</span></div><button class="btn ghost" data-edit="${m.id}">Edit</button><button class="btn danger" data-del="${m.id}">Remove</button></div>`).join('') : '<p class="muted">No mailbox yet. Add your first one →</p>';
+  const cap = boxCap();
+  $('box-list').innerHTML = (Number.isFinite(cap) ? `<p class="muted small">Your plan: ${Math.min(S.mailboxes.length, cap)} of ${cap} mailbox${cap === 1 ? '' : 'es'} used. <a href="#" data-goto="plan">Unlimited with Unlock Everything</a></p>` : '')
+    + (S.mailboxes.length ? S.mailboxes.map((m, i) => `<div class="item ${i >= cap ? 'locked' : ''}"><div class="grow"><b>${esc(m.label)}${i >= cap ? ' 🔒' : ''}</b><span class="muted small">${esc(m.fromEmail)} · ${esc(m.host)}:${m.port} · ${SECNAME[m.security] || m.security}</span>
+      <span class="muted small">${m.sentToday}/${m.dayCap} today${m.warmup.on ? ` · 🔥 warm-up day ${m.warmDay} (→ ${m.perDay}/day)` : ''}${m.hours.on ? ` · 🕘 ${m.hours.from}:00–${m.hours.to}:00 ${m.hours.days.map((d) => DAYS[d - 1]).join(' ')}` : ''}${m.weight > 1 ? ` · weight ${m.weight}` : ''}</span></div>
+      <button class="btn ghost" data-edit="${m.id}">Edit</button><button class="btn danger" data-del="${m.id}">Remove</button></div>`).join('') : '<p class="muted">No mailbox yet. Add your first one →</p>');
   $('box-list').querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Remove this mailbox?')) { await call('mailbox:delete', b.dataset.del); loadBoxes(); } });
   $('box-list').querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => { const m = S.mailboxes.find((x) => x.id === b.dataset.edit);
-    $('b-id').value = m.id; $('b-label').value = m.label; $('b-from').value = m.fromEmail; $('b-fromname').value = m.fromName || ''; $('b-host').value = m.host; $('b-port').value = m.port; $('b-secure').checked = m.secure; $('b-user').value = m.user; $('b-pass').value = ''; $('b-pass').placeholder = 'Leave empty to keep the saved password'; $('b-hour').value = m.perHour; $('b-day').value = m.perDay; });
+    $('box-form').querySelector('h2').textContent = `Edit ${m.label}`;
+    $('b-id').value = m.id; $('b-label').value = m.label; $('b-from').value = m.fromEmail; $('b-fromname').value = m.fromName || ''; $('b-host').value = m.host; $('b-port').value = m.port; $('b-security').value = m.security; $('b-user').value = m.user;
+    $('b-pass').value = ''; $('b-pass').placeholder = 'Leave empty to keep the saved password'; $('b-hour').value = m.perHour; $('b-day').value = m.perDay; $('b-weight').value = m.weight || 1;
+    $('b-hours-on').checked = m.hours.on; $('b-from-h').value = m.hours.from; $('b-to-h').value = m.hours.to; $('b-days').querySelectorAll('input').forEach((x) => { x.checked = m.hours.days.includes(Number(x.value)); });
+    $('b-warm-on').checked = m.warmup.on; $('b-warm-start').value = m.warmup.start; $('b-warm-step').value = m.warmup.step; toggleBoxExtras(); $('b-label').focus(); });
 }
 $('box-form').onsubmit = async (e) => {
   e.preventDefault(); $('b-error').textContent = ''; $('b-save').disabled = true; $('b-save').textContent = 'Testing login…';
-  try { await call('mailbox:save', { id: $('b-id').value, label: $('b-label').value, fromEmail: $('b-from').value, fromName: $('b-fromname').value, host: $('b-host').value, port: $('b-port').value, secure: $('b-secure').checked, user: $('b-user').value, password: $('b-pass').value, perHour: $('b-hour').value, perDay: $('b-day').value });
-    $('box-form').reset(); $('b-id').value = ''; $('b-pass').placeholder = '••••••••'; toast('Mailbox connected ✓'); loadBoxes(); }
-  catch (err) { $('b-error').textContent = `Couldn't log in: ${errMsg(err)}`; }
+  try {
+    await call('mailbox:save', { id: $('b-id').value, label: $('b-label').value, fromEmail: $('b-from').value, fromName: $('b-fromname').value, host: $('b-host').value, port: $('b-port').value, security: $('b-security').value,
+      user: $('b-user').value, password: $('b-pass').value, perHour: $('b-hour').value, perDay: $('b-day').value, weight: $('b-weight').value,
+      hours: { on: $('b-hours-on').checked, from: $('b-from-h').value, to: $('b-to-h').value, days: [...$('b-days').querySelectorAll('input:checked')].map((x) => Number(x.value)) },
+      warmup: { on: $('b-warm-on').checked, start: $('b-warm-start').value, step: $('b-warm-step').value } });
+    resetBoxForm(); toast('Mailbox connected ✓'); loadBoxes();
+  } catch (err) { const m = errMsg(err); $('b-error').textContent = /plan includes|Port must|Sending hours|Fill in|Enter the SMTP/.test(m) ? m : `Couldn't log in: ${m}`; }
   $('b-save').disabled = false; $('b-save').textContent = 'Test & save';
 };
+toggleBoxExtras();
+
+// ------------------------------------------------------------------ plan & unlock
+async function loadPlan(fresh = true) {
+  if (fresh) { try { S.me = await call('auth:refresh'); renderAccount(); } catch (e) { toast(errMsg(e)); } }
+  const l = S.me?.limits || {}; const gold = !!l.gold;
+  const bar = (used, max) => `<div class="progress"><div style="width:${max ? Math.min(100, (used / max) * 100) : 0}%"></div></div>`;
+  $('plan-info').innerHTML = `<p><span class="pill done">${esc((S.me?.plan || '').toUpperCase())}</span> ${gold ? '<span class="gold-badge">★ GOLD — everything unlocked</span>' : ''}</p>
+    <div class="limit"><div class="row between"><span>New recipients today</span><b>${gold ? `${fmt(l.used_today)} · unlimited` : `${fmt(l.used_today)} / ${fmt(l.daily)}`}</b></div>${gold ? '' : bar(l.used_today, l.daily)}</div>
+    <div class="limit"><div class="row between"><span>Mailboxes</span><b>${gold ? `${S.mailboxes.length} · unlimited` : `${Math.min(S.mailboxes.length, l.mailboxes || 0)} / ${fmt(l.mailboxes)}`}</b></div>${gold ? '' : bar(S.mailboxes.length, l.mailboxes)}</div>
+    <p class="muted small">The daily limit resets at midnight UTC. When it's reached, campaigns wait and continue automatically the next day. Follow-ups to people already contacted don't use extra quota.</p>
+    <button class="btn ghost" id="plan-billing">Change plan ↗</button>`;
+  $('plan-billing').onclick = () => call('open:site', 'billing');
+  $('gold-card').innerHTML = gold
+    ? `<div class="gold-hero">★</div><h2>Unlock Everything is active</h2><p class="muted">Unlimited emails per day and unlimited mailboxes on this computer. Thank you for supporting Trackify!</p>`
+    : `<div class="gold-hero">★</div><h2>Unlock Everything</h2><p class="muted">One payment of <b>$49</b>, no subscription on top of your plan:</p>
+      <ul class="gold-list"><li>∞ Unlimited emails per day</li><li>∞ Unlimited SMTP mailboxes &amp; rotation</li><li>✓ Every future desktop feature</li></ul>
+      ${l.purchased ? '<p class="muted small">✓ Purchased — generate your Gold key on the website, then paste it below.</p>' : ''}
+      <button class="btn gold" id="gold-buy">${l.purchased ? 'Get my Gold key ↗' : 'Buy for $49 ↗'}</button>
+      <label style="margin-top:16px">Gold key<input id="gold-key" class="keyinput sm" placeholder="GOLD-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false"></label>
+      <button class="btn primary" id="gold-go">Activate Gold key</button><p class="error" id="gold-err"></p>`;
+  if (!gold) {
+    $('gold-buy').onclick = () => call('open:site', 'key');
+    $('gold-key').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 28); });
+    $('gold-go').onclick = async () => {
+      $('gold-err').textContent = ''; $('gold-go').disabled = true; $('gold-go').textContent = 'Activating…';
+      try { S.me = await call('gold:activate', $('gold-key').value); renderAccount(); toast('★ Unlock Everything activated — no more limits'); loadPlan(false); }
+      catch (e) { $('gold-err').textContent = errMsg(e); $('gold-go').disabled = false; $('gold-go').textContent = 'Activate Gold key'; }
+    };
+  }
+}
+$('plan-refresh').onclick = () => loadPlan(true);
 
 // ------------------------------------------------------------------ log + events
 const LOGTXT = { sent: ['Sent', 'r-sent'], bounce: ['Bounced', 'r-bounce'], error: ['Error', 'r-error'], wait: ['Waiting', 'r-wait'], info: ['Info', 'r-wait'] };
@@ -257,9 +350,26 @@ async function loadLog() { const rows = await call('log:all'); $('log-body').inn
 window.trackify.on(({ channel, payload }) => {
   if (channel === 'log' && S.view === 'log') $('log-body').insertAdjacentHTML('afterbegin', logRow(payload));
   if (channel === 'campaigns' && S.view === 'campaigns') loadCampaigns();
+  if (channel === 'limits' && S.me) { S.me.limits = payload; if (S.view === 'plan') loadPlan(false); }
   if (channel === 'auth' && !payload.activated) { S.activated = false; renderAccount(); show('dashboard'); if (payload.reason) toast(payload.reason); }
 });
 setInterval(() => { if (S.activated && S.view === 'dashboard') loadDashboard().catch(() => {}); }, 60000);
+
+// ------------------------------------------------------------------ updates
+function renderUpdate(u) {
+  const bar = $('update-bar'); if (!u || u.state === 'idle') { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  if (u.state === 'downloading') { $('update-text').textContent = `Downloading Trackify Sender ${u.version}${u.percent != null ? ` — ${u.percent}%` : ''}…`; $('update-btn').classList.add('hidden'); }
+  if (u.state === 'ready') { $('update-text').textContent = `Version ${u.version} is ready. Restart to update (or it installs when you close the app).`; $('update-btn').textContent = 'Restart & update'; $('update-btn').classList.remove('hidden'); }
+  if (u.state === 'available-manual') { $('update-text').textContent = `Trackify Sender ${u.version} is available.`; $('update-btn').textContent = 'Download update'; $('update-btn').classList.remove('hidden'); }
+}
+$('update-btn').onclick = async () => {
+  const running = (await call('campaign:all')).some((c) => c.status === 'running');
+  if (running && !confirm('A campaign is sending. Restarting pauses it — you can resume it after the update. Continue?')) return;
+  call('update:install');
+};
+window.trackify.on(({ channel, payload }) => { if (channel === 'update') renderUpdate(payload); });
+call('update:state').then(renderUpdate).catch(() => {});
 
 // ------------------------------------------------------------------ start
 (async () => {

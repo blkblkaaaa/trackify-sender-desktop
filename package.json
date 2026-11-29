@@ -1,7 +1,7 @@
 {
   "name": "trackify-sender",
   "productName": "Trackify Sender",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Send email campaigns from your own computer through your own SMTP, with Trackify open & click tracking.",
   "main": "src/main.js",
   "author": "TRACKIFY EMAIL LTD <contact@trackify.email>",
@@ -14,7 +14,8 @@
     "dist:mac": "electron-builder --mac --publish never"
   },
   "dependencies": {
-    "nodemailer": "^6.9.16"
+    "nodemailer": "^6.9.16",
+    "electron-updater": "^6.3.9"
   },
   "devDependencies": {
     "electron": "^33.2.1",
@@ -23,13 +24,59 @@
   "build": {
     "appId": "email.trackify.sender",
     "productName": "Trackify Sender",
-    "copyright": "© TRACKIFY EMAIL LTD",
-    "directories": { "output": "dist", "buildResources": "build" },
-    "files": ["src/**/*", "package.json"],
+    "copyright": "\u00a9 TRACKIFY EMAIL LTD",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
     "asar": true,
-    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png", "artifactName": "Trackify-Sender-Setup.${ext}" },
-    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "Trackify Sender" },
-    "mac": { "target": [{ "target": "dmg", "arch": ["universal"] }], "icon": "build/icon.png", "category": "public.app-category.business", "artifactName": "Trackify-Sender.${ext}", "hardenedRuntime": true },
-    "dmg": { "title": "Trackify Sender" }
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Trackify-Sender-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Trackify Sender"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.business",
+      "artifactName": "Trackify-Sender.${ext}",
+      "hardenedRuntime": true
+    },
+    "dmg": {
+      "title": "Trackify Sender"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "blkblkaaaa",
+        "repo": "trackify-sender-desktop",
+        "releaseType": "release"
+      }
+    ]
   }
 }

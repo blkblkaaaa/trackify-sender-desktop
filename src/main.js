@@ -1,4 +1,4 @@
-// Trackify Sender Desktop — main process (v1.1).
+// Trackify Sender Desktop — main process (v1.2).
 // Security: the window has no Node access (contextIsolation + sandbox) and can only call the
 // validated actions below via preload.js. The Trackify token and SMTP passwords are encrypted
 // with the OS keychain (safeStorage) and never sent to the window. Activation is bound to this
@@ -11,6 +11,7 @@ const os = require('node:os');
 const dns = require('node:dns').promises;
 const { execFile } = require('node:child_process');
 const nodemailer = require('nodemailer');
+const { autoUpdater } = require('electron-updater');
 
 const API = 'https://snzkdduemsvzefpjsxnq.supabase.co/functions/v1/desktop-api';
 const SITE = 'https://trackify.email';
@@ -62,16 +63,37 @@ async function api(action, payload = {}, auth = true) {
   const res = await fetch(API, { method: 'POST', headers, body: JSON.stringify({ action, ...payload }) });
   const data = await res.json().catch(() => ({}));
   if (auth && res.status === 401) { store.token_enc = null; store.me = null; save(); send('auth', { activated: false, reason: 'This computer was deactivated. Enter your activation key again.' }); throw new Error('This computer was deactivated.'); }
-  if (!res.ok || data.error) throw new Error(data.message || data.error || `Trackify error ${res.status}`);
+  if (!res.ok || data.error) { const err = new Error(data.message || data.error || `Trackify error ${res.status}`); err.code = data.error; err.status = res.status; throw err; }
   return data;
 }
 
+// ------------------------------------------------------------------ plan limits
+// Same as the cloud Sender (daily emails + mailboxes) unless the Gold key is active.
+// The daily limit is enforced by Trackify (unsubscribe links are issued per recipient).
+const limits = () => store.me?.limits || null;
+const isGold = () => !!limits()?.gold;
+const mailboxCap = () => (isGold() || !limits() ? Infinity : Math.max(1, limits().mailboxes || 1));
+
 // ------------------------------------------------------------------ helpers
-const transport = (m) => nodemailer.createTransport({
-  host: m.host, port: Number(m.port), secure: !!m.secure, auth: { user: m.user, pass: dec(m.pass_enc) },
-  requireTLS: !m.secure, tls: { minVersion: 'TLSv1.2' }, connectionTimeout: 20000, greetingTimeout: 15000, socketTimeout: 60000, pool: false,
-});
-const publicMailbox = (m) => ({ id: m.id, label: m.label, host: m.host, port: m.port, secure: m.secure, user: m.user, fromName: m.fromName, fromEmail: m.fromEmail, perHour: m.perHour, perDay: m.perDay,
+// Any port. security: "ssl" (implicit TLS, usually 465) | "starttls" (required, 587/25/2525)
+// | "auto" (STARTTLS if the server offers it) | "none" (plain — only for local/test servers).
+const SECURITY = ['ssl', 'starttls', 'auto', 'none'];
+const secOf = (m) => (SECURITY.includes(m.security) ? m.security : (m.secure ? 'ssl' : 'starttls'));
+const transport = (m) => {
+  const s = secOf(m);
+  return nodemailer.createTransport({
+    host: m.host, port: Number(m.port), secure: s === 'ssl', requireTLS: s === 'starttls', ignoreTLS: s === 'none',
+    auth: { user: m.user, pass: dec(m.pass_enc) }, tls: { minVersion: 'TLSv1.2', servername: m.host },
+    connectionTimeout: 20000, greetingTimeout: 15000, socketTimeout: 60000, pool: false,
+  });
+};
+// Warm-up: start low and add a few emails per day, up to the mailbox's max per day.
+const warmDay = (m) => (m.warmup?.on && m.warmup.started_at ? Math.floor((Date.now() - Date.parse(m.warmup.started_at)) / 864e5) + 1 : 0);
+const dayCap = (m) => (m.warmup?.on ? Math.min(m.perDay, m.warmup.start + m.warmup.step * (warmDay(m) - 1)) : m.perDay);
+const boxOpen = (m) => !m.hours?.on || inWindow({ days: m.hours.days, from: m.hours.from, to: m.hours.to });
+const publicMailbox = (m) => ({ id: m.id, label: m.label, host: m.host, port: m.port, security: secOf(m), user: m.user, fromName: m.fromName, fromEmail: m.fromEmail, perHour: m.perHour, perDay: m.perDay,
+  hours: m.hours || { on: false, from: 8, to: 18, days: [1, 2, 3, 4, 5] }, warmup: m.warmup || { on: false, start: 10, step: 5 }, weight: m.weight || 1,
+  warmDay: warmDay(m), dayCap: dayCap(m), open: boxOpen(m),
   sentToday: (m.sent || []).filter((t) => Date.now() - t < 864e5).length, sentHour: (m.sent || []).filter((t) => Date.now() - t < 36e5).length });
 function personalize(tpl, c, unsubUrl) {
   const first = (c.name || '').trim().split(/\s+/)[0] || '';
@@ -131,13 +153,15 @@ async function cleanContacts(contacts, { removeRole = true, checkMx = true } = {
 }
 
 // ------------------------------------------------------------------ engine
-const eng = { busy: false, engagement: new Map(), lastSend: new Map() };
+const eng = { busy: false, engagement: new Map(), lastSend: new Map(), dailyWait: 0 };
+const nextUtcMidnight = () => { const d = new Date(); d.setUTCHours(24, 0, 30, 0); return d.getTime(); };
+const ROTATIONS = ['round_robin', 'random', 'weighted', 'fill_first'];
 const campSummary = (c) => {
   const n = (s) => c.recipients.filter((r) => r.status === s).length;
   const sent = c.recipients.reduce((t, r) => t + (r.history || []).filter((h) => h.ok).length, 0);
   return { id: c.id, name: c.name, status: c.status, created_at: c.created_at, started_at: c.started_at, steps: c.steps.length, list_name: c.list_name, tracker_id: c.tracker_id,
     total: c.recipients.length, active: n('active'), done: n('done'), bounced: n('bounced'), failed: n('failed'), skipped: n('skipped'), sent,
-    ab: c.steps[0]?.subjectB ? true : false, schedule: c.schedule, mailbox_ids: c.mailbox_ids };
+    ab: c.steps[0]?.subjectB ? true : false, schedule: c.schedule, mailbox_ids: c.mailbox_ids, rotation: c.rotation || 'round_robin' };
 };
 async function engagement(c) {
   const cached = eng.engagement.get(c.id);
@@ -148,10 +172,22 @@ async function engagement(c) {
 }
 function pickMailbox(c, rec) {
   const now = Date.now();
-  const boxes = store.mailboxes.filter((m) => c.mailbox_ids.includes(m.id));
-  const hasRoom = (m) => { m.sent = (m.sent || []).filter((t) => now - t < 864e5); return m.sent.filter((t) => now - t < 36e5).length < m.perHour && m.sent.length < m.perDay; };
-  if (rec.mailbox_id) { const same = boxes.find((m) => m.id === rec.mailbox_id); return same && hasRoom(same) ? same : null; } // follow-ups stay in the same thread/mailbox
-  for (let i = 0; i < boxes.length; i++) { const m = boxes[(c.rr + i) % boxes.length]; if (hasRoom(m)) { c.rr = (c.rr + i + 1) % boxes.length; return m; } }
+  // Plan limit: only the first N mailboxes of the account can send (all of them with Gold).
+  const allowed = new Set(store.mailboxes.slice(0, mailboxCap()).map((m) => m.id));
+  const boxes = store.mailboxes.filter((m) => c.mailbox_ids.includes(m.id) && allowed.has(m.id));
+  const hasRoom = (m) => { m.sent = (m.sent || []).filter((t) => now - t < 864e5); return boxOpen(m) && m.sent.filter((t) => now - t < 36e5).length < m.perHour && m.sent.length < dayCap(m); };
+  if (rec.mailbox_id) { const same = boxes.find((m) => m.id === rec.mailbox_id); if (same) return hasRoom(same) ? same : null; } // follow-ups stay in the same thread/mailbox
+  const ready = boxes.filter(hasRoom);
+  if (!ready.length) return null;
+  const mode = c.rotation || 'round_robin';
+  if (mode === 'random') return ready[Math.floor(Math.random() * ready.length)];
+  if (mode === 'fill_first') return ready[0]; // use mailbox 1 until its limit, then the next
+  if (mode === 'weighted') { // more emails from mailboxes with a higher weight
+    let r = Math.random() * ready.reduce((t, m) => t + (m.weight || 1), 0);
+    for (const m of ready) { r -= m.weight || 1; if (r <= 0) return m; }
+    return ready[ready.length - 1];
+  }
+  for (let i = 0; i < boxes.length; i++) { const m = boxes[(c.rr + i) % boxes.length]; if (ready.includes(m)) { c.rr = (c.rr + i + 1) % boxes.length; return m; } }
   return null;
 }
 async function prepare(c) {
@@ -175,9 +211,22 @@ async function sendOne(c, rec) {
   const box = pickMailbox(c, rec);
   if (!box) return 'wait';
   if (!rec.unsub) {
-    const batch = c.recipients.filter((r) => !r.unsub && r.status === 'active').slice(0, 500);
-    const { tokens } = await api('unsub_tokens', { emails: batch.map((r) => r.email), campaign: c.name });
-    batch.forEach((r) => { r.unsub = tokens[r.email]; });
+    // Small batches: each new recipient counts toward today's plan limit when its link is issued.
+    const batch = [rec, ...c.recipients.filter((r) => r !== rec && !r.unsub && r.status === 'active')].slice(0, isGold() ? 200 : 20);
+    let tokens;
+    try { ({ tokens } = await api('unsub_tokens', { emails: batch.map((r) => r.email), campaign: c.name })); }
+    catch (e) {
+      if (e.code === 'daily_limit') {
+        eng.dailyWait = nextUtcMidnight();
+        if (store.me?.limits) store.me.limits.used_today = store.me.limits.daily;
+        log({ kind: 'wait', campaign: c.name, text: `${e.message} Resumes automatically at ${new Date(eng.dailyWait).toLocaleTimeString()}.` });
+        send('limits', limits());
+        return 'wait';
+      }
+      throw e;
+    }
+    batch.forEach((r) => { if (tokens[r.email]) r.unsub = tokens[r.email]; });
+    if (store.me?.limits) { store.me.limits.used_today += Object.keys(tokens).length; send('limits', limits()); }
     if (!rec.unsub) { rec.status = 'skipped'; rec.error = 'invalid address'; return 'next'; }
   }
   const variantB = rec.step === 0 && step.subjectB && rec.variant === 'B';
@@ -231,6 +280,7 @@ async function tick() {
       if (c.status === 'scheduled' && c.schedule?.startAt && Date.parse(c.schedule.startAt) <= Date.now()) { c.status = 'running'; c.started_at = new Date().toISOString(); log({ kind: 'info', campaign: c.name, text: 'Scheduled campaign started' }); }
       if (c.status !== 'running') continue;
       if (!inWindow(c.schedule)) continue;
+      if (eng.dailyWait > Date.now()) continue; // plan's daily limit reached: wait for tomorrow (UTC)
       const gap = (Math.max(2, c.delayMin) + Math.random() * Math.max(0, c.delayMax - c.delayMin)) * 1000;
       if (Date.now() - (eng.lastSend.get(c.id) || 0) < gap) continue;
       try { await prepare(c); } catch (e) { log({ kind: 'error', campaign: c.name, text: e.message }); c.status = 'paused'; continue; }
@@ -240,12 +290,40 @@ async function tick() {
         continue;
       }
       const r = await sendOne(c, rec).catch((e) => { log({ kind: 'error', campaign: c.name, text: e.message }); return 'next'; });
-      if (r === 'wait') { if (!c.waiting_logged || Date.now() - c.waiting_logged > 30 * 60e3) { c.waiting_logged = Date.now(); log({ kind: 'wait', campaign: c.name, text: 'Mailboxes reached their hourly/daily limit — waiting' }); } continue; }
+      if (r === 'wait') { if (eng.dailyWait <= Date.now() && (!c.waiting_logged || Date.now() - c.waiting_logged > 30 * 60e3)) { c.waiting_logged = Date.now(); log({ kind: 'wait', campaign: c.name, text: 'Mailboxes are outside their sending hours or reached their hourly/daily/warm-up limit — waiting' }); } continue; }
       eng.lastSend.set(c.id, Date.now());
       save(); send('campaigns', store.campaigns.map(campSummary));
       break; // one email per tick, across all campaigns
     }
   } finally { eng.busy = false; }
+}
+
+
+// ------------------------------------------------------------------ auto-update
+// Windows: downloads new versions from GitHub Releases in the background (integrity checked
+// against the sha512 in latest.yml), installs on restart or when the app is closed.
+// macOS: silent updates need a paid Apple certificate, so we show "new version available".
+const RELEASES = 'https://github.com/blkblkaaaa/trackify-sender-desktop/releases/latest';
+let updateState = { state: 'idle' };
+const setUpdate = (u) => { updateState = u; send('update', u); };
+const newer = (a, b) => { const x = a.split('.').map(Number); const y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+async function checkUpdates() {
+  if (!app.isPackaged) return;
+  try {
+    if (process.platform === 'win32') { await autoUpdater.checkForUpdates(); return; }
+    const r = await fetch('https://api.github.com/repos/blkblkaaaa/trackify-sender-desktop/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+    const rel = await r.json(); const v = String(rel.tag_name || '').replace(/^v/, '');
+    if (/^\d+\.\d+\.\d+$/.test(v) && newer(v, app.getVersion())) setUpdate({ state: 'available-manual', version: v });
+  } catch { /* offline: try later */ }
+}
+function setupUpdater() {
+  if (!app.isPackaged || process.platform !== 'win32') return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('update-available', (i) => setUpdate({ state: 'downloading', version: i.version }));
+  autoUpdater.on('download-progress', (p) => setUpdate({ state: 'downloading', version: updateState.version, percent: Math.round(p.percent || 0) }));
+  autoUpdater.on('update-downloaded', (i) => setUpdate({ state: 'ready', version: i.version }));
+  autoUpdater.on('error', () => { /* keep the current version; try again later */ });
 }
 
 // ------------------------------------------------------------------ IPC (validated)
@@ -261,20 +339,39 @@ const H = {
     return { activated: true, me: store.me };
   },
   'auth:logout': () => { store.token_enc = null; store.me = null; saveNow(); return { ok: true }; },
-  'auth:refresh': async () => { store.me = await api('me'); save(); return store.me; },
+  'auth:refresh': async () => { store.me = await api('me'); if (isGold() || (limits() && limits().used_today < limits().daily)) eng.dailyWait = 0; save(); return store.me; },
+  'gold:activate': async (key) => {
+    const k = str(key, 40).trim().toUpperCase();
+    if (!/^GOLD(-[A-Z0-9]{5}){4}$/.test(k)) throw new Error('A Gold key looks like GOLD-XXXXX-XXXXX-XXXXX-XXXXX.');
+    await api('gold', { key: k });
+    store.me = await api('me'); eng.dailyWait = 0; save();
+    log({ kind: 'info', text: 'Unlock Everything activated — no more daily or mailbox limits' });
+    return store.me;
+  },
 
   'mailbox:list': () => store.mailboxes.map(publicMailbox),
   'mailbox:save': async (m) => {
-    const box = { id: str(m.id, 40) || uid(), label: str(m.label, 60) || str(m.fromEmail, 60), host: str(m.host, 255).trim(), port: Number(m.port) || 587,
-      secure: !!m.secure, user: str(m.user, 255).trim(), fromName: str(m.fromName, 80), fromEmail: str(m.fromEmail, 255).trim(),
-      perHour: Math.max(1, Math.min(1000, Number(m.perHour) || 50)), perDay: Math.max(1, Math.min(50000, Number(m.perDay) || 500)) };
+    const port = Math.round(Number(m.port));
+    if (!(port >= 1 && port <= 65535)) throw new Error('Port must be a number between 1 and 65535.');
+    const security = SECURITY.includes(m.security) ? m.security : (port === 465 ? 'ssl' : 'starttls');
+    const hrs = m.hours || {}; const days = (Array.isArray(hrs.days) ? hrs.days : [1, 2, 3, 4, 5]).map(Number).filter((d) => d >= 1 && d <= 7);
+    const hours = { on: !!hrs.on, from: Math.max(0, Math.min(23, Number(hrs.from ?? 8))), to: Math.max(1, Math.min(24, Number(hrs.to ?? 18))), days: days.length ? days : [1, 2, 3, 4, 5] };
+    if (hours.on && hours.from >= hours.to) throw new Error('Sending hours: "from" must be before "to".');
+    const box = { id: str(m.id, 40) || uid(), label: str(m.label, 60) || str(m.fromEmail, 60), host: str(m.host, 255).trim(), port, security,
+      user: str(m.user, 255).trim(), fromName: str(m.fromName, 80), fromEmail: str(m.fromEmail, 255).trim(),
+      perHour: Math.max(1, Math.min(5000, Number(m.perHour) || 50)), perDay: Math.max(1, Math.min(100000, Number(m.perDay) || 500)),
+      weight: Math.max(1, Math.min(10, Math.round(Number(m.weight) || 1))), hours };
     if (!box.host || !box.user || !EMAIL_RE.test(box.fromEmail)) throw new Error('Fill in host, username and a valid From email.');
     const old = store.mailboxes.find((x) => x.id === box.id);
+    if (!old && store.mailboxes.length >= mailboxCap()) throw new Error(`Your plan includes ${mailboxCap()} mailbox${mailboxCap() === 1 ? '' : 'es'}. Upgrade your plan or get Unlock Everything for unlimited mailboxes.`);
+    const w = m.warmup || {};
+    box.warmup = { on: !!w.on, start: Math.max(1, Math.min(500, Number(w.start) || 10)), step: Math.max(1, Math.min(200, Number(w.step) || 5)),
+      started_at: w.on ? (old?.warmup?.on && old.warmup.started_at ? old.warmup.started_at : new Date().toISOString()) : null };
     box.pass_enc = m.password ? enc(str(m.password, 500)) : old?.pass_enc;
     if (!box.pass_enc) throw new Error('Enter the SMTP password (or app password).');
     box.sent = old?.sent || [];
     const t = transport(box); try { await t.verify(); } finally { t.close(); }
-    store.mailboxes = [...store.mailboxes.filter((x) => x.id !== box.id), box]; save();
+    store.mailboxes = old ? store.mailboxes.map((x) => (x.id === box.id ? box : x)) : [...store.mailboxes, box]; save();
     return publicMailbox(box);
   },
   'mailbox:delete': (id) => { store.mailboxes = store.mailboxes.filter((x) => x.id !== str(id, 40)); save(); return { ok: true }; },
@@ -326,11 +423,14 @@ const H = {
     if (c.consent !== true) throw new Error('Confirm the recipients agreed to hear from you or have a clear business reason to.');
     const ids = (Array.isArray(c.mailbox_ids) ? c.mailbox_ids : []).map((x) => str(x, 40)).filter((id) => store.mailboxes.some((m) => m.id === id));
     if (!ids.length) throw new Error('Choose at least one mailbox.');
+    const allowed = new Set(store.mailboxes.slice(0, mailboxCap()).map((m) => m.id));
+    if (ids.some((id) => !allowed.has(id))) throw new Error(`Your plan can send from ${mailboxCap()} mailbox${mailboxCap() === 1 ? '' : 'es'} (the first ones in your list). Unlock Everything removes this limit.`);
+    const rotation = ROTATIONS.includes(c.rotation) ? c.rotation : 'round_robin';
     const days = (Array.isArray(c.schedule?.days) ? c.schedule.days : [1, 2, 3, 4, 5]).map(Number).filter((d) => d >= 1 && d <= 7);
     const schedule = { startAt: c.schedule?.startAt ? new Date(c.schedule.startAt).toISOString() : null, days: days.length ? days : [1, 2, 3, 4, 5],
       from: Math.max(0, Math.min(23, Number(c.schedule?.from ?? 8))), to: Math.max(1, Math.min(24, Number(c.schedule?.to ?? 18))), tz: str(c.schedule?.tz, 60) || Intl.DateTimeFormat().resolvedOptions().timeZone };
     if (schedule.from >= schedule.to) throw new Error('Sending hours: "from" must be before "to".');
-    const camp = { id: uid(), name: str(c.name, 80) || steps[0].subject, list_name: list.name, steps, address, mailbox_ids: ids, schedule,
+    const camp = { id: uid(), name: str(c.name, 80) || steps[0].subject, list_name: list.name, steps, address, mailbox_ids: ids, schedule, rotation,
       delayMin: Math.max(5, Number(c.delayMin) || 30), delayMax: Math.max(5, Number(c.delayMax) || 90), attachments: Array.isArray(c.attachments) ? c.attachments.slice(0, 5).map((a) => ({ name: str(a.name, 120), path: str(a.path, 1000), size: Number(a.size) || 0 })) : [],
       rr: 0, status: 'draft', created_at: new Date().toISOString(),
       recipients: list.contacts.map((x, i) => ({ email: x.email, name: x.name, fields: x.fields, status: 'active', step: 0, next_at: 0, history: [], variant: steps[0].subjectB && i % 2 ? 'B' : 'A' })) };
@@ -366,9 +466,15 @@ const H = {
     }
     const names = Object.fromEntries(store.campaigns.map((c) => [c.tracker_id, c.name]));
     return { campaigns: store.campaigns.map((c) => ({ ...campSummary(c), remote: remote.campaigns[c.tracker_id] || null })), recent: remote.recent.map((r) => ({ ...r, campaign: names[r.tracker_id] || '' })), ab: abResults,
-      mailboxes: store.mailboxes.map(publicMailbox) };
+      mailboxes: store.mailboxes.map(publicMailbox), limits: limits() };
   },
   'log:all': () => store.log.slice(0, 500),
+  'update:state': () => updateState,
+  'update:install': () => {
+    if (updateState.state === 'ready') { saveNow(); setImmediate(() => autoUpdater.quitAndInstall(false, true)); return { ok: true }; }
+    if (updateState.state === 'available-manual') { shell.openExternal(RELEASES); return { ok: true }; }
+    return { ok: false };
+  },
   'open:site': (where) => { const p = { dashboard: '/dashboard', analytics: '/analytics', billing: '/account/billing', help: '/docs', key: '/sender' }[where] || '/dashboard'; shell.openExternal(`${SITE}${p}`); return { ok: true }; },
 };
 for (const [name, fn] of Object.entries(H)) {
@@ -397,6 +503,10 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
   createWindow();
   setInterval(() => { tick().catch(() => {}); }, 3000);
+  setInterval(() => { if (token()) api('me').then((me) => { store.me = me; if (isGold() || me.limits?.used_today < me.limits?.daily) eng.dailyWait = 0; save(); send('limits', limits()); }).catch(() => {}); }, 15 * 60e3);
+  setupUpdater();
+  setTimeout(checkUpdates, 8000);
+  setInterval(checkUpdates, 4 * 3600e3);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });

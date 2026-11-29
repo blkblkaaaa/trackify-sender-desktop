@@ -18,10 +18,12 @@
     <button data-view="templates" class="nav"><i>❏</i>Templates</button>
     <button data-view="mailboxes" class="nav"><i>⚙</i>Mailboxes</button>
     <button data-view="log" class="nav"><i>≋</i>Activity</button>
+    <button data-view="plan" class="nav"><i>★</i>Plan &amp; Unlock</button>
   </nav>
   <div class="account" id="account"></div>
 </aside>
 <main id="main">
+  <div id="update-bar" class="update-bar hidden"><span id="update-text"></span><button class="btn primary" id="update-btn"></button></div>
 
   <!-- ACTIVATE -->
   <section id="view-activate" class="view">
@@ -77,7 +79,8 @@
     <div class="wiz hidden" data-step="3">
       <div class="grid2">
         <div class="card">
-          <h2>Send from</h2><div id="w-boxes" class="checks"></div>
+          <h2>Send from</h2><p class="muted small" id="w-boxcap"></p><div id="w-boxes" class="checks"></div>
+          <label>Rotation between mailboxes<select id="w-rotation"><option value="round_robin">Round robin — one after another, evenly</option><option value="random">Random — a random mailbox each time</option><option value="weighted">Weighted — more from mailboxes with a higher weight</option><option value="fill_first">One by one — use mailbox 1 until its limit, then the next</option></select></label>
           <label>Wait between emails (seconds)<div class="row gap"><input id="w-min" type="number" min="5" value="45"><span class="muted">to</span><input id="w-max" type="number" min="5" value="120"></div></label>
           <label>Attachments (first email, max 10 MB)<div class="row gap"><button class="btn ghost" id="w-attach">Add files</button><span id="w-attlist" class="muted small"></span></div></label>
         </div>
@@ -127,7 +130,9 @@
 
   <!-- TEMPLATES -->
   <section id="view-templates" class="view hidden">
-    <header class="head"><div><h1>Templates</h1><p class="muted">Ready-made emails and the ones you save. Use them in any step.</p></div></header>
+    <header class="head"><div><h1>Templates</h1><p class="muted">Beautiful ready-made emails — welcome, thank you, birthday, newsletter and more. Customise any of them, or start from scratch.</p></div>
+      <button class="btn primary" id="t-new">＋ New template</button></header>
+    <div class="presets" id="tpl-filters"></div>
     <div id="tpl-grid" class="tpl-grid"></div>
   </section>
 
@@ -142,13 +147,33 @@
         <input type="hidden" id="b-id">
         <div class="grid2 tight"><label>Name<input id="b-label" placeholder="Sales mailbox"></label><label>From email<input id="b-from" placeholder="you@yourdomain.com"></label></div>
         <label>From name<input id="b-fromname" placeholder="Anna from Acme"></label>
-        <div class="grid3"><label>SMTP host<input id="b-host" placeholder="smtp.gmail.com"></label><label>Port<input id="b-port" type="number" value="587"></label><label class="check mt"><input type="checkbox" id="b-secure"> SSL (465)</label></div>
+        <div class="grid3"><label>SMTP host<input id="b-host" placeholder="smtp.gmail.com"></label><label>Port<input id="b-port" type="number" min="1" max="65535" value="587" list="ports"></label>
+          <label>Security<select id="b-security"><option value="ssl">SSL/TLS</option><option value="starttls" selected>STARTTLS</option><option value="auto">Auto (STARTTLS if offered)</option><option value="none">None (not secure)</option></select></label></div>
+        <datalist id="ports"><option value="465">465 · SSL/TLS</option><option value="587">587 · STARTTLS</option><option value="25">25 · STARTTLS</option><option value="2525">2525 · STARTTLS</option><option value="2465">2465 · SSL/TLS</option><option value="2587">2587 · STARTTLS</option></datalist>
+        <p class="muted small" id="b-sechint">Any port works. Usually 465 = SSL/TLS, 587 / 25 / 2525 = STARTTLS.</p>
         <div class="grid2 tight"><label>Username<input id="b-user"></label><label>Password / app password<input id="b-pass" type="password" placeholder="••••••••"></label></div>
-        <div class="grid2 tight"><label>Max per hour<input id="b-hour" type="number" value="30"></label><label>Max per day<input id="b-day" type="number" value="200"></label></div>
+        <div class="grid3 eq"><label>Max per hour<input id="b-hour" type="number" value="30"></label><label>Max per day<input id="b-day" type="number" value="200"></label><label title="Used by the Weighted rotation: a mailbox with weight 3 sends about 3× more than one with weight 1">Weight (1–10)<input id="b-weight" type="number" min="1" max="10" value="1"></label></div>
         <p class="muted small">Stay under your provider's limits. New domains should start low (20–50/day) and grow slowly.</p>
+        <div class="subbox">
+          <label class="check"><input type="checkbox" id="b-hours-on"> <span><b>Sending hours for this mailbox</b><br><span class="muted small">Only send from this mailbox at these times (your computer's time zone).</span></span></label>
+          <div id="b-hours" class="hidden"><div class="days" id="b-days"></div><div class="grid2 tight"><label>From (hour)<input id="b-from-h" type="number" min="0" max="23" value="8"></label><label>To (hour)<input id="b-to-h" type="number" min="1" max="24" value="18"></label></div></div>
+        </div>
+        <div class="subbox">
+          <label class="check"><input type="checkbox" id="b-warm-on"> <span><b>Auto warm-up</b><br><span class="muted small">Start low and send a little more every day until "Max per day". Recommended for new mailboxes and domains.</span></span></label>
+          <div id="b-warm" class="hidden"><div class="grid2 tight"><label>Start with (emails/day)<input id="b-warm-start" type="number" min="1" max="500" value="10"></label><label>Add each day<input id="b-warm-step" type="number" min="1" max="200" value="5"></label></div><p class="muted small" id="b-warm-hint"></p></div>
+        </div>
         <button class="btn primary" type="submit" id="b-save">Test & save</button>
         <p id="b-error" class="error"></p>
       </form>
+    </div>
+  </section>
+
+  <!-- PLAN & UNLOCK -->
+  <section id="view-plan" class="view hidden">
+    <header class="head"><div><h1>Plan &amp; Unlock</h1><p class="muted">Your sending limits on this computer, and Unlock Everything.</p></div><button class="btn ghost" id="plan-refresh">Refresh</button></header>
+    <div class="grid2">
+      <div class="card"><h2>Your plan</h2><div id="plan-info"></div></div>
+      <div class="card gold-card" id="gold-card"></div>
     </div>
   </section>
 

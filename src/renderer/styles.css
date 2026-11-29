@@ -86,3 +86,41 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}.t th{text-align:left
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:50}.modal-card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px;width:min(880px,92vw);max-height:86vh;overflow:auto}
 .report{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}.report div{background:rgba(0,0,0,.25);border-radius:10px;padding:8px 10px;font-size:12px;color:var(--muted)}.report b{display:block;color:var(--text);font-size:16px}
 select{appearance:auto}
+
+.update-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;background:linear-gradient(90deg,rgba(255,122,24,.18),rgba(255,122,24,.06));border:1px solid rgba(255,122,24,.4);border-radius:12px;padding:10px 14px;margin-bottom:16px;font-size:13.5px}
+
+/* ---- v1.2 additions ---- */
+.grid3.eq{grid-template-columns:1fr 1fr 1fr}
+.subbox{border:1px solid var(--line);border-radius:12px;padding:4px 12px;margin-bottom:12px;background:rgba(0,0,0,.15)}
+.subbox .check{margin:8px 0}
+.locked{opacity:.55}
+.chip.on{background:var(--orange);border-color:var(--orange);color:#fff}
+.gold-badge{display:inline-block;background:linear-gradient(90deg,#fbbf24,#f59e0b);color:#111;font-weight:800;font-size:10.5px;border-radius:99px;padding:1px 8px;letter-spacing:.04em}
+.gold-card{border-color:rgba(251,191,36,.35);background:linear-gradient(160deg,rgba(251,191,36,.12),var(--card) 55%)}
+.gold-hero{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-size:24px;background:linear-gradient(135deg,#fbbf24,#f59e0b);color:#111;margin-bottom:10px}
+.gold-list{list-style:none;padding:0;margin:10px 0 14px}.gold-list li{padding:4px 0;color:var(--text)}
+.btn.gold{background:linear-gradient(90deg,#fbbf24,#f59e0b);color:#111}.btn.gold:hover{filter:brightness(1.08)}
+.keyinput.sm{font-size:15px;margin:6px 0}
+.limit{margin:14px 0}.limit .progress{margin:8px 0 0}
+.modal-card.wide{width:min(1100px,95vw)}
+/* template cards */
+.tpl-prev{height:230px;overflow:hidden;border-bottom:1px solid var(--line);background:#fff;position:relative}
+.tpl-prev iframe{width:200%;height:460px;transform:scale(.5);transform-origin:0 0;border:0;border-radius:0;pointer-events:none}
+/* editor v1.2 */
+.toolbar .grow{flex:1}
+.toolbar .tcolor{position:relative;display:inline-flex;align-items:center;padding:5px 8px;border-radius:6px;margin:0;cursor:pointer;font:700 12px Inter,Arial,sans-serif;color:#0f172a}
+.toolbar .tcolor:hover{background:#e2e8f0}.toolbar .tcolor input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;margin:0;padding:0}
+.propbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding:8px 10px;background:#fff7ed;border-bottom:1px solid #fed7aa}
+.propbar .pb-title{color:#9a3412;font-size:12px;align-self:center;margin-right:4px}
+.propbar label{margin:0;color:#7c2d12;font-size:11px;min-width:110px}.propbar label.pb-wide{flex:1;min-width:220px}.propbar label.pb-color{min-width:60px}
+.propbar input,.propbar select{margin-top:3px;background:#fff;color:#0f172a;border-color:#fdba74;padding:6px 8px}
+.propbar input[type=color]{padding:2px;height:32px;width:56px}
+.propbar .btn{padding:7px 12px}.propbar .btn.ghost{color:#7c2d12;border-color:#fdba74}
+.editable img{cursor:pointer}.editable a{cursor:pointer}
+.editable h1{font-size:28px;margin:.4em 0}.editable h2{font-size:22px;margin:.4em 0}.editable h3{font-size:18px;margin:.4em 0}
+.preview{background:#e5e7eb}
+.pv-tabs{display:flex;gap:6px;align-items:center;padding:8px;border-bottom:1px solid #d1d5db}
+.pv-tabs button{all:unset;cursor:pointer;font:600 12px Inter,Arial,sans-serif;color:#111;padding:5px 10px;border-radius:6px;background:#fff}.pv-tabs button.active{background:#FF7A18;color:#fff}
+.pv-note{font-size:11px;color:#6b7280;margin-left:auto}
+.pv-stage{padding:14px;display:flex;justify-content:center}
+.pv-frame{width:100%;height:520px;border:0;border-radius:10px;background:#fff;transition:width .2s}.pv-frame.mobile{width:375px}
