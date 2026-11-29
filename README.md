@@ -3,7 +3,12 @@
 Send email campaigns from your own computer through your own SMTP mailboxes, with
 Trackify open & click tracking, unsubscribe links and suppression sync.
 
-- **Magic setup:** "Connect to Trackify" opens trackify.email/desktop/connect with a code to approve.
+- **Activation key:** generated in Trackify (Sender → Desktop app); works on one computer only (deactivate in the dashboard to move it).
+- **Dashboard:** live opens, clicks, open/click rates, 14-day chart, recent activity, A/B results, mailbox usage.
+- **Sequences:** up to 8 steps, follow-ups after N days "only if not opened / not clicked / opened / always", replies in the same thread.
+- **A/B subject test**, **scheduling** (start date, sending days/hours, time zone), **attachments**, **test send**.
+- **Contact lists:** saved and reusable; cleaned on import (invalid, duplicates, role addresses, domains without mail servers, unsubscribed/bounced).
+- **Visual editor + templates** and a **pre-send score** (spam words, links, shorteners, personalisation, compliance).
 - **Mailboxes:** your own SMTP (Gmail/Workspace, Outlook/365, Hostinger, Brevo, Amazon SES…), tested before saving.
 - **Campaigns:** paste or import CSV, personalise with `{{first_name}}`, `{{name}}`, `{{email}}`, any CSV column, `{{unsubscribe}}`.
 - **Sending:** per-mailbox hourly/daily limits, rotation, random delay, pause/resume, live log, CSV export.

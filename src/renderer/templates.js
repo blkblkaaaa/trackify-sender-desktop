@@ -1,0 +1,17 @@
+// Built-in email templates (plain, personal style that lands well in the inbox).
+window.TRACKIFY_TEMPLATES = [
+  { id: 'cold-intro', tag: 'Cold email', name: 'Short intro', subject: 'Quick question, {{first_name}}',
+    html: '<p>Hi {{first_name}},</p><p>I noticed {{company}} is growing its team — congrats. We help companies like yours [result] without [pain].</p><p>Would it be worth a 15-minute call next week to see if it fits?</p><p>Best,<br>Your name</p><p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p>' },
+  { id: 'follow-up', tag: 'Follow-up', name: 'Gentle follow-up', subject: '',
+    html: '<p>Hi {{first_name}},</p><p>Just floating this back up in case it got buried. Happy to send a 2-minute video instead of a call if that\'s easier.</p><p>Best,<br>Your name</p><p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p>' },
+  { id: 'value', tag: 'Follow-up', name: 'Add value', subject: '',
+    html: '<p>Hi {{first_name}},</p><p>Thought this might help: <a href="https://example.com/guide">our 1-page guide to [topic]</a> — it\'s what [similar company] used to [result].</p><p>Worth a quick chat?</p><p>Best,<br>Your name</p><p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p>' },
+  { id: 'breakup', tag: 'Follow-up', name: 'Close the loop', subject: 'Should I close your file?',
+    html: '<p>Hi {{first_name}},</p><p>I haven\'t heard back, so I\'ll assume this isn\'t a priority right now — no problem at all. I\'ll stop following up.</p><p>If that changes, just reply to this email.</p><p>Best,<br>Your name</p><p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p>' },
+  { id: 'announcement', tag: 'Newsletter', name: 'Product announcement', subject: 'New: [feature] is here',
+    html: '<h2 style="margin:0 0 12px">Introducing [feature]</h2><p>Hi {{first_name}},</p><p>You asked, we built it. [Feature] lets you [benefit] in seconds.</p><ul><li>[Benefit one]</li><li>[Benefit two]</li><li>[Benefit three]</li></ul><p><a class="btn-email" href="https://example.com" style="display:inline-block;background:#FF7A18;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Try it now</a></p><p>Thanks,<br>The team</p><p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p>' },
+  { id: 'event', tag: 'Invitation', name: 'Event / webinar invite', subject: 'You\'re invited: [event] on [date]',
+    html: '<p>Hi {{first_name}},</p><p>We\'re hosting <b>[event]</b> on <b>[date]</b> — a 30-minute session on [topic] with practical examples.</p><p><a class="btn-email" href="https://example.com/register" style="display:inline-block;background:#FF7A18;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Save my seat</a></p><p>Hope to see you there,<br>Your name</p><p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p>' },
+  { id: 'case-study', tag: 'Cold email', name: 'Case study', subject: 'How [company] got [result]',
+    html: '<p>Hi {{first_name}},</p><p>[Similar company] had the same challenge as {{company}}: [pain]. In [timeframe] they [specific result].</p><p>Here\'s the short story: <a href="https://example.com/case-study">read the case study</a>.</p><p>Would something similar be useful for you?</p><p>Best,<br>Your name</p><p style="font-size:12px;color:#888"><a href="{{unsubscribe}}">Unsubscribe</a></p>' },
+];

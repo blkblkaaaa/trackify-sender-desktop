@@ -1,7 +1,7 @@
 {
   "name": "trackify-sender",
   "productName": "Trackify Sender",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Send email campaigns from your own computer through your own SMTP, with Trackify open & click tracking.",
   "main": "src/main.js",
   "author": "TRACKIFY EMAIL LTD <contact@trackify.email>",
