@@ -1,7 +1,7 @@
 {
   "name": "trackify-sender",
   "productName": "Trackify Sender",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Send email campaigns from your own computer through your own SMTP, with Trackify open & click tracking.",
   "main": "src/main.js",
   "author": "TRACKIFY EMAIL LTD <contact@trackify.email>",
@@ -15,7 +15,9 @@
   },
   "dependencies": {
     "nodemailer": "^6.9.16",
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "imapflow": "^1.0.164",
+    "mailparser": "^3.7.1"
   },
   "devDependencies": {
     "electron": "^33.2.1",

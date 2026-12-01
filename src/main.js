@@ -1,9 +1,9 @@
-// Trackify Sender Desktop — main process (v1.2).
+// Trackify Sender Desktop — main process (v1.3).
 // Security: the window has no Node access (contextIsolation + sandbox) and can only call the
 // validated actions below via preload.js. The Trackify token and SMTP passwords are encrypted
 // with the OS keychain (safeStorage) and never sent to the window. Activation is bound to this
 // computer (hashed machine id), so a key or token can't be reused on another computer.
-const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, Menu, Tray, Notification, nativeImage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -12,6 +12,8 @@ const dns = require('node:dns').promises;
 const { execFile } = require('node:child_process');
 const nodemailer = require('nodemailer');
 const { autoUpdater } = require('electron-updater');
+const replies = require('./replies');
+const ICON = path.join(__dirname, 'assets', 'icon.png');
 
 const API = 'https://snzkdduemsvzefpjsxnq.supabase.co/functions/v1/desktop-api';
 const SITE = 'https://trackify.email';
@@ -20,7 +22,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 // ------------------------------------------------------------------ storage
 const dataFile = () => path.join(app.getPath('userData'), 'trackify-sender.json');
-let store = { token_enc: null, me: null, mailboxes: [], lists: [], templates: [], campaigns: [], log: [] };
+let store = { token_enc: null, me: null, mailboxes: [], lists: [], templates: [], campaigns: [], log: [], replies: [], spamtests: [], dns: {} };
 const load = () => { try { store = { ...store, ...JSON.parse(fs.readFileSync(dataFile(), 'utf8')) }; } catch { /* first run */ } };
 let saveTimer = null;
 const saveNow = () => { fs.mkdirSync(path.dirname(dataFile()), { recursive: true }); fs.writeFileSync(dataFile(), JSON.stringify(store), { mode: 0o600 }); };
@@ -91,7 +93,14 @@ const transport = (m) => {
 const warmDay = (m) => (m.warmup?.on && m.warmup.started_at ? Math.floor((Date.now() - Date.parse(m.warmup.started_at)) / 864e5) + 1 : 0);
 const dayCap = (m) => (m.warmup?.on ? Math.min(m.perDay, m.warmup.start + m.warmup.step * (warmDay(m) - 1)) : m.perDay);
 const boxOpen = (m) => !m.hours?.on || inWindow({ days: m.hours.days, from: m.hours.from, to: m.hours.to });
+// IMAP server for reply detection, guessed from the SMTP host (user can change it).
+const IMAP_GUESS = { 'smtp.gmail.com': 'imap.gmail.com', 'smtp.office365.com': 'outlook.office365.com', 'smtp-mail.outlook.com': 'outlook.office365.com',
+  'smtp.hostinger.com': 'imap.hostinger.com', 'smtp.zoho.com': 'imap.zoho.com', 'smtp.zoho.eu': 'imap.zoho.eu', 'smtp.mail.yahoo.com': 'imap.mail.yahoo.com', 'smtp.ionos.com': 'imap.ionos.com' };
+const guessImap = (host) => IMAP_GUESS[String(host).toLowerCase()] || (/^smtp\./i.test(host) && !/brevo|sendgrid|mailgun|amazonaws|postmark|sparkpost|mailjet/i.test(host) ? String(host).replace(/^smtp\./i, 'imap.') : '');
+const usable = (m) => !m.error && !m.blocked;
 const publicMailbox = (m) => ({ id: m.id, label: m.label, host: m.host, port: m.port, security: secOf(m), user: m.user, fromName: m.fromName, fromEmail: m.fromEmail, perHour: m.perHour, perDay: m.perDay,
+  imap: { on: !!m.imap?.on, host: m.imap?.host || guessImap(m.host), port: m.imap?.port || 993, user: m.imap?.user || '', ownPass: !!m.imap?.pass_enc, lastCheck: m.imap?.lastCheck || null, error: m.imap?.error || null },
+  error: m.error || null, blocked: m.blocked || null,
   hours: m.hours || { on: false, from: 8, to: 18, days: [1, 2, 3, 4, 5] }, warmup: m.warmup || { on: false, start: 10, step: 5 }, weight: m.weight || 1,
   warmDay: warmDay(m), dayCap: dayCap(m), open: boxOpen(m),
   sentToday: (m.sent || []).filter((t) => Date.now() - t < 864e5).length, sentHour: (m.sent || []).filter((t) => Date.now() - t < 36e5).length });
@@ -160,7 +169,7 @@ const campSummary = (c) => {
   const n = (s) => c.recipients.filter((r) => r.status === s).length;
   const sent = c.recipients.reduce((t, r) => t + (r.history || []).filter((h) => h.ok).length, 0);
   return { id: c.id, name: c.name, status: c.status, created_at: c.created_at, started_at: c.started_at, steps: c.steps.length, list_name: c.list_name, tracker_id: c.tracker_id,
-    total: c.recipients.length, active: n('active'), done: n('done'), bounced: n('bounced'), failed: n('failed'), skipped: n('skipped'), sent,
+    total: c.recipients.length, active: n('active'), done: n('done'), bounced: n('bounced'), failed: n('failed'), skipped: n('skipped'), replied: n('replied'), unsubscribed: n('unsubscribed'), sent, pause_reason: c.pause_reason || null,
     ab: c.steps[0]?.subjectB ? true : false, schedule: c.schedule, mailbox_ids: c.mailbox_ids, rotation: c.rotation || 'round_robin' };
 };
 async function engagement(c) {
@@ -174,7 +183,7 @@ function pickMailbox(c, rec) {
   const now = Date.now();
   // Plan limit: only the first N mailboxes of the account can send (all of them with Gold).
   const allowed = new Set(store.mailboxes.slice(0, mailboxCap()).map((m) => m.id));
-  const boxes = store.mailboxes.filter((m) => c.mailbox_ids.includes(m.id) && allowed.has(m.id));
+  const boxes = store.mailboxes.filter((m) => c.mailbox_ids.includes(m.id) && allowed.has(m.id) && usable(m));
   const hasRoom = (m) => { m.sent = (m.sent || []).filter((t) => now - t < 864e5); return boxOpen(m) && m.sent.filter((t) => now - t < 36e5).length < m.perHour && m.sent.length < dayCap(m); };
   if (rec.mailbox_id) { const same = boxes.find((m) => m.id === rec.mailbox_id); if (same) return hasRoom(same) ? same : null; } // follow-ups stay in the same thread/mailbox
   const ready = boxes.filter(hasRoom);
@@ -214,13 +223,18 @@ async function sendOne(c, rec) {
     // Small batches: each new recipient counts toward today's plan limit when its link is issued.
     const batch = [rec, ...c.recipients.filter((r) => r !== rec && !r.unsub && r.status === 'active')].slice(0, isGold() ? 200 : 20);
     let tokens;
-    try { ({ tokens } = await api('unsub_tokens', { emails: batch.map((r) => r.email), campaign: c.name })); }
+    try { ({ tokens } = await api('unsub_tokens', { emails: batch.map((r) => r.email), campaign: c.name, from: box.fromEmail })); }
     catch (e) {
       if (e.code === 'daily_limit') {
         eng.dailyWait = nextUtcMidnight();
         if (store.me?.limits) store.me.limits.used_today = store.me.limits.daily;
         log({ kind: 'wait', campaign: c.name, text: `${e.message} Resumes automatically at ${new Date(eng.dailyWait).toLocaleTimeString()}.` });
         send('limits', limits());
+        return 'wait';
+      }
+      if (e.code === 'mailbox_limit') {
+        box.blocked = e.message; save();
+        log({ kind: 'error', campaign: c.name, via: box.label, text: e.message });
         return 'wait';
       }
       throw e;
@@ -248,6 +262,7 @@ async function sendOne(c, rec) {
     box.sent = [...(box.sent || []), Date.now()];
     rec.mailbox_id = box.id;
     if (rec.step === 0) { rec.message_id = info.messageId; rec.thread_subject = subject; }
+    rec.msg_ids = [...(rec.msg_ids || []), info.messageId].filter(Boolean).slice(-10);
     rec.history.push({ step: rec.step, at: new Date().toISOString(), ok: true, via: box.label, variant: rec.step === 0 ? rec.variant : undefined });
     log({ kind: 'sent', campaign: c.name, email: rec.email, via: box.label, step: rec.step + 1 });
     return advance(c, rec);
@@ -258,8 +273,10 @@ async function sendOne(c, rec) {
       log({ kind: 'bounce', campaign: c.name, email: rec.email, via: box.label, text: msg }); return 'next';
     }
     if (code === 535 || /auth|login|credentials/i.test(msg)) {
-      log({ kind: 'error', campaign: c.name, via: box.label, text: `Login failed for ${box.label}. Campaign paused — check the password in Mailboxes.` });
-      c.status = 'paused'; return 'stop';
+      box.error = `Login failed: ${msg.slice(0, 120)}`; save();
+      log({ kind: 'error', campaign: c.name, via: box.label, text: `Login failed for ${box.label} — this mailbox is paused until you re-save its password. Other mailboxes keep sending.` });
+      if (!store.mailboxes.some((m) => c.mailbox_ids.includes(m.id) && usable(m))) { c.status = 'paused'; c.pause_reason = 'login'; }
+      return 'next';
     }
     rec.tries = (rec.tries || 0) + 1;
     if (rec.tries >= 3) { rec.status = 'failed'; rec.error = msg; } else rec.next_at = Date.now() + 15 * 60e3;
@@ -298,6 +315,101 @@ async function tick() {
   } finally { eng.busy = false; }
 }
 
+
+// ------------------------------------------------------------------ replies (IMAP)
+function onReplyEvent(ev) {
+  const { kind, c, r, box } = ev;
+  if (kind === 'reply' || kind === 'unsubscribe') {
+    if (r.status === 'active' || r.status === 'done') r.status = kind === 'unsubscribe' ? 'unsubscribed' : 'replied'; // stops the sequence
+    r.replied_at = r.replied_at || new Date().toISOString();
+  }
+  if (kind === 'unsubscribe') api('suppress', { emails: [r.email], reason: 'unsubscribe' }).catch(() => {});
+  if (kind === 'bounce') api('suppress', { emails: [r.email], reason: 'bounce' }).catch(() => {});
+  const item = { id: uid(), kind, campaign: c.name, campaign_id: c.id, mailbox: box.label, email: r.email, from: ev.from || r.email, name: ev.name || r.name || '',
+    subject: str(ev.subject, 200), text: str(ev.text, 600), at: (ev.at ? new Date(ev.at) : new Date()).toISOString(), read: kind === 'auto' };
+  store.replies = [item, ...(store.replies || [])].slice(0, 3000);
+  log({ kind: kind === 'bounce' ? 'bounce' : 'reply', campaign: c.name, email: r.email, via: box.label, text: { reply: 'Replied — sequence stopped', auto: 'Auto-reply (out of office) — sequence continues', unsubscribe: 'Asked to be removed — suppressed', bounce: 'Bounced (delivery report) — suppressed' }[kind] });
+  if (kind === 'reply' && Notification.isSupported()) {
+    const n = new Notification({ title: `${item.name || item.from} replied`, body: `${c.name}: ${item.text.slice(0, 120)}`, icon: ICON });
+    n.on('click', () => { showWindow(); send('goto', 'replies'); }); n.show();
+  }
+  send('replies', { unread: store.replies.filter((x) => !x.read && x.kind !== 'auto').length });
+}
+let repliesBusy = false;
+async function checkAllReplies(force = false) {
+  if (repliesBusy || !token()) return; repliesBusy = true;
+  try {
+    for (const box of store.mailboxes) {
+      if (!box.imap?.on || !box.imap.host) continue;
+      if (!force && box.imap.lastCheck && Date.now() - Date.parse(box.imap.lastCheck) < 4 * 60e3) continue;
+      try { await replies.checkMailbox(box, { store, dec, onEvent: onReplyEvent }); box.imap.error = null; }
+      catch (e) { box.imap.error = str(e.responseText || e.message, 160); }
+      box.imap.lastCheck = new Date().toISOString(); save();
+    }
+    send('campaigns', store.campaigns.map(campSummary));
+  } finally { repliesBusy = false; }
+}
+
+// ------------------------------------------------------------------ DNS / deliverability checks
+async function txt(name) { try { return (await dns.resolveTxt(name)).map((r) => r.join('')); } catch { return []; } }
+async function dnsCheck(domain) {
+  const [spf, dmarc, mx] = await Promise.all([txt(domain), txt(`_dmarc.${domain}`), dns.resolveMx(domain).catch(() => [])]);
+  const spfRec = spf.find((r) => /^v=spf1/i.test(r)) || null; const dmarcRec = dmarc.find((r) => /^v=DMARC1/i.test(r)) || null;
+  const selectors = ['google', 'default', 'selector1', 'selector2', 'k1', 's1', 's2', 'dkim', 'mail', 'hostingermail1', 'hostingermail-a', 'zoho', 'mxvault'];
+  let dkim = null;
+  for (const sel of selectors) { const r = await txt(`${sel}._domainkey.${domain}`); if (r.some((x) => /p=/.test(x))) { dkim = sel; break; } }
+  const policy = dmarcRec ? (dmarcRec.match(/;\s*p=(\w+)/i)?.[1] || 'none') : null;
+  return { domain, at: new Date().toISOString(), mx: mx.length > 0,
+    spf: { ok: !!spfRec, record: spfRec, fix: spfRec ? null : `Add a TXT record on ${domain}: "v=spf1 include:<your provider> ~all"` },
+    dkim: { ok: !!dkim, selector: dkim, fix: dkim ? null : 'Turn on DKIM at your email provider and add the DKIM record it gives you (we checked common selectors only).' },
+    dmarc: { ok: !!dmarcRec, record: dmarcRec, policy, fix: dmarcRec ? null : `Add a TXT record _dmarc.${domain}: "v=DMARC1; p=none; rua=mailto:dmarc@${domain}"` } };
+}
+
+// ------------------------------------------------------------------ overview issues
+function issues() {
+  const out = [];
+  for (const m of store.mailboxes) {
+    if (m.error) out.push({ level: 'bad', title: `${m.label}: login failed`, detail: 'This mailbox stopped sending. Re-enter its password.', view: 'mailboxes' });
+    if (m.blocked) out.push({ level: 'bad', title: `${m.label}: not included in your plan`, detail: m.blocked, view: 'settings' });
+    if (m.imap?.on && m.imap.error) out.push({ level: 'warn', title: `${m.label}: can't read replies`, detail: m.imap.error, view: 'mailboxes' });
+  }
+  const closed = store.campaigns.filter((c) => c.status === 'paused' && c.pause_reason === 'app_closed');
+  if (closed.length) out.push({ level: 'warn', title: `${closed.length} campaign${closed.length > 1 ? 's' : ''} paused when the app was closed`, detail: closed.map((c) => c.name).join(', '), action: 'resumeAll' });
+  for (const c of store.campaigns.filter((x) => x.status === 'paused' && x.pause_reason === 'login')) out.push({ level: 'bad', title: `${c.name} is paused`, detail: 'All its mailboxes failed to log in.', view: 'mailboxes' });
+  if (eng.dailyWait > Date.now()) out.push({ level: 'info', title: 'Daily plan limit reached', detail: `Sending continues at ${new Date(eng.dailyWait).toLocaleTimeString()} — or get Unlock Everything.`, view: 'settings' });
+  const st = (store.spamtests || [])[0];
+  if (st && st.status === 'done' && Number(st.score) < 8) {
+    const bad = (st.report?.sections || []).flatMap((x) => x.items || []).filter((i) => i.status === 'fail').map((i) => i.label).slice(0, 3);
+    out.push({ level: 'warn', title: `Spam test scored ${st.score}/10`, detail: `${st.from}${bad.length ? ` · ${bad.join(', ')} failed` : ''}`, view: 'deliverability' });
+  }
+  for (const [d, r] of Object.entries(store.dns || {})) {
+    const miss = ['spf', 'dkim', 'dmarc'].filter((k) => !r[k]?.ok).map((k) => k.toUpperCase());
+    if (miss.length && store.mailboxes.some((m) => m.fromEmail.toLowerCase().endsWith('@' + d))) out.push({ level: 'warn', title: `${d}: ${miss.join(', ')} missing`, detail: 'Fix your DNS so emails land in the inbox.', view: 'deliverability' });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ tray: keep sending with the window closed
+let tray = null; let quitting = false; let trayHintShown = false;
+const sendingNow = () => store.campaigns.some((c) => ['running', 'scheduled'].includes(c.status));
+function showWindow() { if (!win || win.isDestroyed()) createWindow(); else { win.show(); if (win.isMinimized()) win.restore(); win.focus(); } }
+function refreshTray() {
+  if (!tray) return;
+  const running = store.campaigns.filter((c) => c.status === 'running').length;
+  tray.setToolTip(running ? `Trackify Sender — sending ${running} campaign${running > 1 ? 's' : ''}` : 'Trackify Sender');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Trackify Sender', click: showWindow },
+    { label: running ? `Pause all (${running} sending)` : 'Nothing is sending', enabled: !!running, click: () => { store.campaigns.forEach((c) => { if (c.status === 'running') { c.status = 'paused'; c.pause_reason = 'user'; } }); save(); refreshTray(); send('campaigns', store.campaigns.map(campSummary)); } },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+function setupTray() {
+  try {
+    tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: process.platform === 'darwin' ? 18 : 16 }));
+    tray.on('click', showWindow); refreshTray();
+  } catch { tray = null; }
+}
 
 // ------------------------------------------------------------------ auto-update
 // Windows: downloads new versions from GitHub Releases in the background (integrity checked
@@ -370,11 +482,25 @@ const H = {
     box.pass_enc = m.password ? enc(str(m.password, 500)) : old?.pass_enc;
     if (!box.pass_enc) throw new Error('Enter the SMTP password (or app password).');
     box.sent = old?.sent || [];
+    const im = m.imap || {};
+    box.imap = { on: !!im.on, host: str(im.host, 255).trim() || guessImap(box.host), port: Math.max(1, Math.min(65535, Number(im.port) || 993)), user: str(im.user, 255).trim(),
+      pass_enc: im.password ? enc(str(im.password, 500)) : (old?.imap?.pass_enc || null), state: old?.imap?.state || null, lastCheck: old?.imap?.lastCheck || null };
+    if (box.imap.on && !box.imap.host) throw new Error('Enter the IMAP server to detect replies (or turn reply detection off).');
     const t = transport(box); try { await t.verify(); } finally { t.close(); }
+    if (box.imap.on) { try { await replies.testImap(box, dec); } catch (e) { throw new Error(`SMTP works, but reading replies failed (IMAP ${box.imap.host}:${box.imap.port}): ${str(e.responseText || e.message, 160)}`); } }
+    // The plan's mailbox limit is also checked by Trackify (server-side).
+    if (!old || old.fromEmail.toLowerCase() !== box.fromEmail.toLowerCase()) {
+      await api('mailbox_register', { email: box.fromEmail });
+      if (old) api('mailbox_release', { email: old.fromEmail }).catch(() => {});
+    }
     store.mailboxes = old ? store.mailboxes.map((x) => (x.id === box.id ? box : x)) : [...store.mailboxes, box]; save();
     return publicMailbox(box);
   },
-  'mailbox:delete': (id) => { store.mailboxes = store.mailboxes.filter((x) => x.id !== str(id, 40)); save(); return { ok: true }; },
+  'mailbox:delete': (id) => {
+    const box = store.mailboxes.find((x) => x.id === str(id, 40));
+    if (box) api('mailbox_release', { email: box.fromEmail }).catch(() => {});
+    store.mailboxes = store.mailboxes.filter((x) => x.id !== str(id, 40)); save(); return { ok: true };
+  },
   'mailbox:test': async ({ id, to, subject, html }) => {
     const box = store.mailboxes.find((m) => m.id === str(id, 40)); if (!box) throw new Error('Choose a mailbox.');
     if (!EMAIL_RE.test(str(to, 254))) throw new Error('Enter a valid email address for the test.');
@@ -437,8 +563,9 @@ const H = {
     store.campaigns.unshift(camp); save(); return campSummary(camp);
   },
   'campaign:start': (id) => { const c = store.campaigns.find((x) => x.id === str(id, 40)); if (!c) throw new Error('Not found');
-    c.status = c.schedule?.startAt && Date.parse(c.schedule.startAt) > Date.now() ? 'scheduled' : 'running'; if (c.status === 'running') c.started_at = c.started_at || new Date().toISOString(); save(); return campSummary(c); },
-  'campaign:pause': (id) => { const c = store.campaigns.find((x) => x.id === str(id, 40)); if (c) { c.status = 'paused'; save(); } return c ? campSummary(c) : null; },
+    if (!store.mailboxes.some((m) => c.mailbox_ids.includes(m.id) && usable(m))) throw new Error('No usable mailbox for this campaign — fix the mailbox password in Mailboxes first.');
+    c.pause_reason = null; c.status = c.schedule?.startAt && Date.parse(c.schedule.startAt) > Date.now() ? 'scheduled' : 'running'; if (c.status === 'running') c.started_at = c.started_at || new Date().toISOString(); save(); refreshTray(); return campSummary(c); },
+  'campaign:pause': (id) => { const c = store.campaigns.find((x) => x.id === str(id, 40)); if (c) { c.status = 'paused'; c.pause_reason = 'user'; save(); refreshTray(); } return c ? campSummary(c) : null; },
   'campaign:delete': (id) => { store.campaigns = store.campaigns.filter((x) => x.id !== str(id, 40)); save(); return { ok: true }; },
   'campaign:export': async (id) => {
     const c = store.campaigns.find((x) => x.id === str(id, 40)); if (!c) return { ok: false };
@@ -468,7 +595,62 @@ const H = {
     return { campaigns: store.campaigns.map((c) => ({ ...campSummary(c), remote: remote.campaigns[c.tracker_id] || null })), recent: remote.recent.map((r) => ({ ...r, campaign: names[r.tracker_id] || '' })), ab: abResults,
       mailboxes: store.mailboxes.map(publicMailbox), limits: limits() };
   },
-  'log:all': () => store.log.slice(0, 500),
+  'log:all': (f) => { const camp = str(f?.campaign, 80); return (camp ? store.log.filter((l) => l.campaign === camp) : store.log).slice(0, 500); },
+  'overview:get': async () => {
+    const ids = store.campaigns.map((c) => c.tracker_id).filter(Boolean);
+    let remote = { campaigns: {} };
+    if (ids.length) try { remote = await api('stats', { tracker_ids: ids.slice(0, 200) }); } catch { /* offline */ }
+    return { issues: issues(), queue: store.campaigns.filter((c) => ['running', 'scheduled'].includes(c.status) || (c.status === 'paused' && c.recipients.some((r) => r.status === 'active'))).slice(0, 4).map(campSummary),
+      campaigns: store.campaigns.slice(0, 8).map((c) => ({ ...campSummary(c), remote: remote.campaigns[c.tracker_id] || null })),
+      spamtest: (store.spamtests || [])[0] || null, unread: (store.replies || []).filter((r) => !r.read && r.kind !== 'auto').length,
+      mailboxes: store.mailboxes.map(publicMailbox), limits: limits(), dailyWait: eng.dailyWait > Date.now() ? eng.dailyWait : null };
+  },
+  'replies:all': () => store.replies || [],
+  'replies:mark': ({ id, read }) => { const r = (store.replies || []).find((x) => x.id === str(id, 40)); if (r) { r.read = read !== false; save(); } return { ok: true }; },
+  'replies:readall': () => { (store.replies || []).forEach((r) => { r.read = true; }); save(); return { ok: true }; },
+  'replies:check': async () => { await checkAllReplies(true); return { ok: true, count: (store.replies || []).length }; },
+  'dns:check': async (domain) => { const d = str(domain, 253).toLowerCase().replace(/^.*@/, '').trim(); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) throw new Error('Enter a domain.'); const r = await dnsCheck(d); store.dns[d] = r; save(); return r; },
+  'spamtest:list': () => store.spamtests || [],
+  'spamtest:run': async ({ mailbox_id, campaign_id }) => {
+    const box = store.mailboxes.find((m) => m.id === str(mailbox_id, 40)); if (!box) throw new Error('Choose a mailbox.');
+    const c = store.campaigns.find((x) => x.id === str(campaign_id, 40));
+    const tpl = c ? c.steps[0] : { subject: 'Quick question, {{first_name}}', html: '<p>Hi {{first_name}},</p><p>I wanted to share something that could help your team save a few hours every week. Would you be open to a short call next week?</p><p>Best regards</p>' };
+    const t0 = await api('spamtest_create');
+    const sample = { email: t0.address, name: 'Alex Martin', fields: { company: 'Acme' } };
+    const unsub = 'https://api.trackify.email/unsubscribe?t=test';
+    let html = personalize(tpl.html, sample, unsub);
+    if (!/unsubscribe/i.test(html)) html += `<div style="margin-top:24px;font-size:12px;color:#888">${esc(c?.address || '')} · <a href="${unsub}">Unsubscribe</a></div>`;
+    const t = transport(box);
+    try { await t.sendMail({ from: { name: box.fromName || '', address: box.fromEmail }, to: t0.address, subject: personalize(tpl.subject, sample, unsub).replace(/&amp;/g, '&'), html, text: toText(html),
+      headers: { 'List-Unsubscribe': `<${unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } }); }
+    finally { t.close(); }
+    const rec = { token: t0.token, address: t0.address, mailbox: box.label, from: box.fromEmail, campaign: c?.name || 'Sample email', at: new Date().toISOString(), status: 'waiting', remaining: t0.remaining };
+    store.spamtests = [rec, ...(store.spamtests || [])].slice(0, 30); save();
+    return rec;
+  },
+  'spamtest:get': async (tok) => {
+    const rec = (store.spamtests || []).find((x) => x.token === str(tok, 20)); if (!rec) throw new Error('Not found');
+    if (rec.status === 'waiting') {
+      const r = await api('spamtest_get', { token: rec.token });
+      if (r.status && r.status !== 'waiting') { Object.assign(rec, { status: r.status, score: r.score, report: r.report, subject: r.subject }); save(); }
+      else if (Date.now() - Date.parse(rec.at) > 15 * 60e3) { rec.status = 'expired'; save(); }
+    }
+    return rec;
+  },
+  'reports:get': async () => {
+    const ids = store.campaigns.map((c) => c.tracker_id).filter(Boolean);
+    let remote = { campaigns: {} };
+    if (ids.length) try { remote = await api('stats', { tracker_ids: ids.slice(0, 200) }); } catch { /* offline */ }
+    const per = store.campaigns.map((c) => ({ ...campSummary(c), remote: remote.campaigns[c.tracker_id] || null }));
+    const boxes = store.mailboxes.map((m) => {
+      const recs = store.campaigns.flatMap((c) => c.recipients.filter((r) => r.mailbox_id === m.id));
+      return { ...publicMailbox(m), sent7: (m.sent || []).filter((t) => Date.now() - t < 7 * 864e5).length, contacted: recs.length,
+        replied: recs.filter((r) => r.status === 'replied').length, bounced: recs.filter((r) => r.status === 'bounced').length };
+    });
+    return { campaigns: per, mailboxes: boxes, replies: (store.replies || []).filter((r) => r.kind === 'reply').length, limits: limits() };
+  },
+  'campaign:resumeAll': () => { let n = 0; for (const c of store.campaigns) if (c.status === 'paused' && c.pause_reason === 'app_closed') { c.status = 'running'; c.pause_reason = null; n++; } save(); refreshTray(); return { resumed: n }; },
+  'mailbox:retry': (id) => { const m = store.mailboxes.find((x) => x.id === str(id, 40)); if (m) { m.error = null; m.blocked = null; save(); } return { ok: true }; },
   'update:state': () => updateState,
   'update:install': () => {
     if (updateState.state === 'ready') { saveNow(); setImmediate(() => autoUpdater.quitAndInstall(false, true)); return { ok: true }; }
@@ -488,27 +670,36 @@ for (const [name, fn] of Object.entries(H)) {
 function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 1000, minHeight: 680, backgroundColor: '#030711', title: 'Trackify Sender', show: false,
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    icon: ICON,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, spellcheck: true },
   });
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\/(www\.)?trackify\.email\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.on('close', (e) => {
+    if (quitting || !tray || !sendingNow()) return;
+    e.preventDefault(); win.hide();
+    if (!trayHintShown && Notification.isSupported()) { trayHintShown = true; new Notification({ title: 'Still sending', body: 'Trackify Sender keeps sending in the background. Open it from the tray icon.', icon: ICON }).show(); }
+  });
 }
 app.on('web-contents-created', (_e, contents) => { contents.on('will-attach-webview', (e) => e.preventDefault()); });
 app.whenReady().then(() => {
   load();
-  for (const c of store.campaigns) if (c.status === 'running') c.status = 'paused'; // never auto-resume after a restart
+  for (const c of store.campaigns) if (c.status === 'running') { c.status = 'paused'; c.pause_reason = 'app_closed'; } // never auto-resume after a restart (one click on Overview)
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
   createWindow();
+  setupTray();
   setInterval(() => { tick().catch(() => {}); }, 3000);
+  setInterval(() => { checkAllReplies().catch(() => {}); refreshTray(); }, 60e3);
+  // v1.3: register mailboxes added with older versions (server-side mailbox limit)
+  setTimeout(async () => { for (const m of store.mailboxes) { try { await api('mailbox_register', { email: m.fromEmail }); if (m.blocked) { m.blocked = null; } } catch (e) { if (e.code === 'mailbox_limit') m.blocked = e.message; } } save(); }, 5000);
   setInterval(() => { if (token()) api('me').then((me) => { store.me = me; if (isGold() || me.limits?.used_today < me.limits?.daily) eng.dailyWait = 0; save(); send('limits', limits()); }).catch(() => {}); }, 15 * 60e3);
   setupUpdater();
   setTimeout(checkUpdates, 8000);
   setInterval(checkUpdates, 4 * 3600e3);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-app.on('before-quit', () => { try { saveNow(); } catch { /* ignore */ } });
+app.on('second-instance', showWindow);
+app.on('before-quit', () => { quitting = true; try { saveNow(); } catch { /* ignore */ } });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
